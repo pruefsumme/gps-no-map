@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>GPS:No Three.js</title>
+    <link rel="stylesheet" href="css/index.css" />
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script type="module" src="js/config.js" defer></script>
+    <script src="js/index.js" defer></script>
+  </head>
+  <body>
+    <div id="canvas"></div>
+    <div class="container" id="status">
+      <p>
+        <strong>FPS</strong>
+        <span id="fps">--</span>
+      </p>
+      <p>
+        <strong>LAT</strong>
+        <span id="latency">--</span>
+      </p>
+      <p>
+        <strong>STAT</strong>
+        <span class="status-indicator status-unknown"></span>
+        <span id="server-status"> -- </span>
+      </p>
+    </div>
+  </body>
+</html>

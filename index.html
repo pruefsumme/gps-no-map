@@ -1,0 +1,1511 @@
+<!DOCTYPE html>
+<html lang="de">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>GPS:No Map</title>
+    <style>
+      body {
+        margin: 0;
+        padding: 0;
+        background-color: #000;
+        font-family: Arial, sans-serif;
+        overflow: hidden;
+      }
+
+      #container {
+        position: relative;
+        width: 100vw;
+        height: 100vh;
+      }
+
+      #controls,
+      #status {
+        position: absolute;
+        background: rgba(0, 0, 0, 0.8);
+        color: white;
+        padding: 20px;
+        border-radius: 10px;
+        z-index: 100;
+        transition: opacity 0.3s ease, transform 0.3s ease;
+      }
+
+      #controls {
+        top: 20px;
+        left: 20px;
+        min-width: 300px;
+      }
+
+      #status {
+        top: 20px;
+        right: 20px;
+        min-width: 250px;
+        padding: 15px;
+      }
+
+      #controls.hidden,
+      #status.hidden {
+        opacity: 0;
+        transform: translateY(-20px);
+        pointer-events: none;
+      }
+
+      .control-group {
+        margin-bottom: 15px;
+        display: flex;
+        flex-direction: column;
+      }
+
+      .control-group .controls {
+        display: flex;
+        flex: 1;
+        gap: 10px;
+        align-items: center;
+        justify-content: space-between;
+      }
+
+      .control-group label {
+        display: block;
+        margin-bottom: 5px;
+        font-size: 14px;
+      }
+
+      .control-group input {
+        width: 70%;
+      }
+
+      .control-group input,
+      .control-group select,
+      .control-group button {
+        padding: 8px;
+        border: none;
+        border-radius: 5px;
+        background: rgba(255, 255, 255, 0.1);
+        color: white;
+        font-size: 14px;
+      }
+
+      .control-group button {
+        background: #007acc;
+        cursor: pointer;
+        margin-top: 5px;
+      }
+
+      .control-group button:hover {
+        background: #005a99;
+      }
+
+      .control-group input[type='checkbox'] {
+        width: auto;
+        margin-right: 10px;
+      }
+
+      .control-group button:disabled {
+        background: #555;
+        cursor: not-allowed;
+      }
+
+      .status-indicator {
+        display: inline-block;
+        width: 12px;
+        height: 12px;
+        border-radius: 50%;
+        margin-right: 8px;
+      }
+
+      .status-connected {
+        background-color: #00ff00;
+      }
+      .status-disconnected {
+        background-color: #ff0000;
+      }
+      .status-connecting {
+        background-color: #ffff00;
+      }
+
+      #info {
+        position: absolute;
+        bottom: 20px;
+        left: 20px;
+        background: rgba(0, 0, 0, 0.8);
+        color: white;
+        padding: 15px;
+        border-radius: 10px;
+        z-index: 100;
+        font-size: 12px;
+      }
+
+      .performance-stats {
+        font-size: 11px;
+        color: #ccc;
+        margin-top: 10px;
+      }
+
+      #keyboardHelp {
+        position: absolute;
+        bottom: 20px;
+        right: 20px;
+        background: rgba(0, 0, 0, 0.8);
+        color: white;
+        padding: 10px;
+        border-radius: 5px;
+        z-index: 100;
+        font-size: 11px;
+        opacity: 0.7;
+      }
+
+      #uwbTooltip {
+        position: absolute;
+        background: rgba(0, 0, 0, 0.9);
+        color: white;
+        padding: 10px;
+        border-radius: 8px;
+        z-index: 1000;
+        font-size: 12px;
+        pointer-events: none;
+        display: none;
+        border: 2px solid #00ff00;
+        box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
+        max-width: 250px;
+      }
+
+      #uwbTooltip h4 {
+        margin: 0 0 8px 0;
+        color: #00ff88;
+        font-size: 14px;
+      }
+
+      #uwbTooltip p {
+        margin: 4px 0;
+        line-height: 1.4;
+      }
+
+      #uwbTooltip .status-dot {
+        display: inline-block;
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        margin-right: 6px;
+        background-color: #00ff00;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="container">
+      <div id="controls">
+        <h3>Einstellungen</h3>
+
+        <div class="control-group" style="display: none">
+          <label>SSE Server URL:</label>
+          <input
+            type="text"
+            id="serverUrl"
+            value="http://localhost:5000"
+            placeholder="http://localhost:5000"
+          />
+        </div>
+
+        <div class="control-group" style="display: none">
+          <button id="connectBtn">Verbinden</button>
+          <button id="disconnectBtn" disabled>Trennen</button>
+        </div>
+
+        <div class="control-group">
+          <label>Modus:</label>
+          <select id="visualMode">
+            <option value="2d">2D</option>
+            <option value="3d">3D</option>
+            <option value="both">Beide</option>
+          </select>
+        </div>
+
+        <div class="control-group">
+          <label>Punktgröße:</label>
+          <div class="controls">
+            <input
+              type="range"
+              id="pointSize"
+              min="0.1"
+              max="10"
+              value="0.5"
+              step="0.1"
+            />
+            <span id="pointSizeValue">0.5</span>
+          </div>
+        </div>
+
+        <div class="control-group">
+          <label>Datenpunkte:</label>
+          <div class="controls">
+            <input
+              type="range"
+              id="maxPoints"
+              min="1000"
+              max="100000"
+              value="20000"
+              step="1000"
+            />
+            <span id="maxPointsValue">20000</span>
+          </div>
+        </div>
+
+        <div class="control-group">
+          <label>Fade-Geschwindigkeit:</label>
+          <div class="controls">
+            <input
+              type="range"
+              id="fadeSpeed"
+              min="0.01"
+              max="0.1"
+              value="0.02"
+              step="0.01"
+            />
+            <span id="fadeSpeedValue">0.02</span>
+          </div>
+        </div>
+
+        <div class="control-group">
+          <label for="historyTime">Historie:</label>
+          <div class="controls">
+            <input
+              type="range"
+              id="historyTime"
+              min="1"
+              max="20"
+              value="5"
+              step="1"
+            />
+            <span id="historyTimeValue">5</span>
+          </div>
+        </div>
+
+        <div class="control-group">
+          <label>
+            <input type="checkbox" id="autoRotate" checked /> Rotation
+          </label>
+        </div>
+
+        <div class="control-group">
+          <label>
+            <input type="checkbox" id="enableStats" checked /> Status
+          </label>
+        </div>
+
+        <div class="control-group">
+          <label>
+            <input type="checkbox" id="enableFade" checked /> Fade
+          </label>
+        </div>
+
+        <div class="control-group">
+          <label>
+            <input type="checkbox" id="showUwbAnchors" checked />
+            Ankerpunkte
+          </label>
+        </div>
+
+        <div class="control-group">
+          <label>Transparenz:</label>
+          <div class="controls">
+            <input
+              type="range"
+              id="uwbOpacity"
+              min="0.0"
+              max="1.0"
+              value="0.3"
+              step="0.01"
+            />
+            <span id="uwbOpacityValue">0.3</span>
+          </div>
+        </div>
+
+        <div class="control-group">
+          <button id="resetView">Ansicht zurücksetzen</button>
+          <button id="clearHistory">Historie löschen</button>
+        </div>
+      </div>
+
+      <div id="status">
+        <h4>Status</h4>
+        <div id="connectionStatus">
+          <span class="status-indicator status-disconnected"></span>
+          Getrennt
+        </div>
+        <div id="dataStats">
+          <p style="display: none">
+            SSE Server: <span id="serverStatus">Unbekannt</span>
+          </p>
+          <p>2D Scans: <span id="scan2dCount">0</span></p>
+          <p>3D Punkte: <span id="pointcloudCount">0</span></p>
+          <p>Aktive Objekte: <span id="activeObjects">0</span></p>
+          <p style="display: none">
+            Heartbeats: <span id="heartbeatCount">0</span>
+          </p>
+          <div class="performance-stats">
+            <p>FPS: <span id="fpsCounter">0</span></p>
+            <p>Latenz: <span id="latency">0ms</span></p>
+            <p>Letzte Nachricht: <span id="lastMessage">-</span></p>
+          </div>
+        </div>
+      </div>
+
+      <div id="uwbTooltip">
+        <h4 id="tooltipTitle">UWB Station</h4>
+        <p>
+          <span class="status-dot"></span><strong>Status:</strong>
+          <span id="tooltipStatus">Online</span>
+        </p>
+        <p><strong>ID:</strong> <span id="tooltipId">A1</span></p>
+        <p>
+          <strong>Position:</strong>
+          <span id="tooltipPosition">X: 0, Z: 0</span>
+        </p>
+        <p><strong>Reichweite:</strong> <span id="tooltipRange">15m</span></p>
+        <p>
+          <strong>Signalstärke:</strong> <span id="tooltipSignal">-45 dBm</span>
+        </p>
+        <p>
+          <strong>Geräte in Reichweite:</strong>
+          <span id="tooltipDevices">3</span>
+        </p>
+      </div>
+    </div>
+
+    <!-- Three.js -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+
+    <script>
+      class LidarSSEVisualizer {
+        constructor() {
+          this.scene = null;
+          this.camera = null;
+          this.renderer = null;
+          this.eventSource = null;
+
+          this.scan2dGroup = new THREE.Group();
+          this.pointcloudGroup = new THREE.Group();
+          this.gridHelper = null;
+          this.axesHelper = null;
+
+          this.scan2dHistory = [];
+          this.pointcloudHistory = [];
+          this.maxHistoryTime = 5000;
+
+          this.raycaster = new THREE.Raycaster();
+          this.mouse = new THREE.Vector2();
+          this.hoveredAnchor = null;
+          this.tooltip = null;
+
+          this.stats = {
+            scan2dCount: 0,
+            pointcloudCount: 0,
+            heartbeatCount: 0,
+            lastFpsTime: 0,
+            frameCount: 0,
+            fps: 0,
+            lastMessageTime: 0,
+            latency: 0,
+          };
+
+          this.uwbAnchors = [
+            {
+              id: 'A1',
+              position: [10, 0, 10],
+              radius: 15,
+              color: 0x00ff00,
+              name: 'Anker 1',
+              status: 'Online',
+              signalStrength: -42,
+              devicesInRange: 3,
+              lastSeen: new Date(),
+            },
+            {
+              id: 'A2',
+              position: [-10, 0, 10],
+              radius: 12,
+              color: 0x0066ff,
+              name: 'Anker 2',
+              status: 'Online',
+              signalStrength: -38,
+              devicesInRange: 1,
+              lastSeen: new Date(),
+            },
+            {
+              id: 'A3',
+              position: [10, 0, -10],
+              radius: 18,
+              color: 0xff6600,
+              name: 'Anker 3',
+              status: 'Schwach',
+              signalStrength: -58,
+              devicesInRange: 0,
+              lastSeen: new Date(Date.now() - 30000),
+            },
+            {
+              id: 'A4',
+              position: [-10, 0, -10],
+              radius: 14,
+              color: 0xff0066,
+              name: 'Anker 4',
+              status: 'Offline',
+              signalStrength: null,
+              devicesInRange: 0,
+              lastSeen: new Date(Date.now() - 120000),
+            },
+          ];
+          this.uwbGroup = new THREE.Group();
+
+          this.settings = {
+            pointSize: 0.5,
+            maxPoints: 20000,
+            visualMode: '2d',
+            autoRotate: false,
+            enableStats: true,
+            enableFade: true,
+            fadeSpeed: 0.02,
+            historyTime: 5,
+            serverUrl: 'http://localhost:5000',
+            uiVisible: true,
+            showUwbAnchors: true,
+            uwbOpacity: 0.3,
+          };
+
+          this.isConnected = false;
+          this.reconnectAttempts = 0;
+          this.maxReconnectAttempts = 5;
+          this.reconnectDelay = 2000;
+
+          this.init();
+          this.setupEventListeners();
+        }
+
+        init() {
+          const container = document.getElementById('container');
+
+          this.scene = new THREE.Scene();
+          this.scene.background = new THREE.Color(0x111111);
+
+          this.camera = new THREE.PerspectiveCamera(
+            75,
+            window.innerWidth / window.innerHeight,
+            0.1,
+            1000
+          );
+          this.camera.position.set(20, 20, 20);
+          this.camera.lookAt(0, 0, 0);
+
+          this.renderer = new THREE.WebGLRenderer({ antialias: true });
+          this.renderer.setSize(window.innerWidth, window.innerHeight);
+          this.renderer.shadowMap.enabled = true;
+          this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+          container.appendChild(this.renderer.domElement);
+
+          this.setupSimpleControls();
+
+          this.setupLighting();
+
+          this.setupHelpers();
+
+          this.scene.add(this.scan2dGroup);
+          this.scene.add(this.pointcloudGroup);
+          this.scene.add(this.uwbGroup);
+
+          this.createUWBAnchors();
+
+          this.updateVisibility();
+
+          this.createSensorMarker();
+
+          this.animate();
+
+          console.log('Three.js SSE Visualizer initialisiert');
+        }
+
+        setupSimpleControls() {
+          let isMouseDown = false;
+          let mouseButton = 0;
+          let lastMouseX = 0;
+          let lastMouseY = 0;
+          let cameraDistance = 35;
+          let cameraAngleX = 0.5;
+          let cameraAngleY = 0.5;
+
+          const canvas = this.renderer.domElement;
+
+          canvas.addEventListener('mousedown', (e) => {
+            isMouseDown = true;
+            mouseButton = e.button;
+            lastMouseX = e.clientX;
+            lastMouseY = e.clientY;
+          });
+
+          canvas.addEventListener('mouseup', () => {
+            isMouseDown = false;
+          });
+
+          canvas.addEventListener('mousemove', (e) => {
+            this.mouse.x = (e.clientX / window.innerWidth) * 2 - 1;
+            this.mouse.y = -(e.clientY / window.innerHeight) * 2 + 1;
+
+            this.checkUWBHover();
+
+            if (!isMouseDown) return;
+
+            const deltaX = e.clientX - lastMouseX;
+            const deltaY = e.clientY - lastMouseY;
+
+            if (mouseButton === 0) {
+              cameraAngleY -= deltaX * 0.01;
+              cameraAngleX -= deltaY * 0.01;
+              cameraAngleX = Math.max(
+                -Math.PI / 2,
+                Math.min(Math.PI / 2, cameraAngleX)
+              );
+            }
+
+            this.updateCameraPosition(
+              cameraDistance,
+              cameraAngleX,
+              cameraAngleY
+            );
+
+            lastMouseX = e.clientX;
+            lastMouseY = e.clientY;
+          });
+
+          canvas.addEventListener('wheel', (e) => {
+            e.preventDefault();
+            cameraDistance += e.deltaY * 0.01;
+            cameraDistance = Math.max(5, Math.min(200, cameraDistance));
+            this.updateCameraPosition(
+              cameraDistance,
+              cameraAngleX,
+              cameraAngleY
+            );
+          });
+
+          this.updateCameraPosition = (distance, angleX, angleY) => {
+            this.camera.position.x =
+              distance * Math.cos(angleX) * Math.cos(angleY);
+            this.camera.position.y = distance * Math.sin(angleX);
+            this.camera.position.z =
+              distance * Math.cos(angleX) * Math.sin(angleY);
+            this.camera.lookAt(0, 0, 0);
+          };
+        }
+
+        setupLighting() {
+          const ambientLight = new THREE.AmbientLight(0x404040, 0.6);
+          this.scene.add(ambientLight);
+
+          const directionalLight = new THREE.DirectionalLight(0xffffff, 0.8);
+          directionalLight.position.set(50, 50, 50);
+          directionalLight.castShadow = true;
+          directionalLight.shadow.mapSize.width = 2048;
+          directionalLight.shadow.mapSize.height = 2048;
+          this.scene.add(directionalLight);
+
+          const pointLight = new THREE.PointLight(0x00ff88, 0.3, 100);
+          pointLight.position.set(0, 10, 0);
+          this.scene.add(pointLight);
+        }
+
+        setupHelpers() {
+          this.gridHelper = new THREE.GridHelper(100, 20, 0x444444, 0x222222);
+          this.scene.add(this.gridHelper);
+
+          this.axesHelper = new THREE.AxesHelper(10);
+          this.scene.add(this.axesHelper);
+        }
+
+        createSensorMarker() {
+          const geometry = new THREE.ConeGeometry(0.5, 2, 8);
+          const material = new THREE.MeshLambertMaterial({ color: 0xff0000 });
+          const sensor = new THREE.Mesh(geometry, material);
+          sensor.position.set(0, 1, 0);
+          sensor.rotation.x = Math.PI;
+          this.scene.add(sensor);
+
+          const labelGeometry = new THREE.RingGeometry(1, 1.2, 16);
+          const labelMaterial = new THREE.MeshBasicMaterial({
+            color: 0xff0000,
+            transparent: true,
+            opacity: 0.5,
+          });
+          const label = new THREE.Mesh(labelGeometry, labelMaterial);
+          label.position.set(0, 0.1, 0);
+          label.rotation.x = -Math.PI / 2;
+          this.scene.add(label);
+        }
+
+        createUWBAnchors() {
+          this.uwbAnchors.forEach((anchor) => {
+            this.createSingleUWBAnchor(anchor);
+          });
+          console.log(`${this.uwbAnchors.length} UWB Ankerpunkte erstellt`);
+        }
+
+        createSingleUWBAnchor(anchor) {
+          const anchorGroup = new THREE.Group();
+          anchorGroup.userData = { id: anchor.id, name: anchor.name };
+
+          const markerGeometry = new THREE.CylinderGeometry(0.3, 0.3, 1, 8);
+          const markerMaterial = new THREE.MeshLambertMaterial({
+            color: anchor.color,
+            emissive: anchor.color,
+            emissiveIntensity: 0.2,
+          });
+          const marker = new THREE.Mesh(markerGeometry, markerMaterial);
+          marker.position.set(
+            anchor.position[0],
+            anchor.position[1] + 0.5,
+            anchor.position[2]
+          );
+          anchorGroup.add(marker);
+
+          const bubbleGeometry = new THREE.SphereGeometry(
+            anchor.radius,
+            32,
+            16
+          );
+          const bubbleMaterial = new THREE.MeshBasicMaterial({
+            color: anchor.color,
+            transparent: true,
+            opacity: this.settings.uwbOpacity,
+            wireframe: false,
+          });
+          const bubble = new THREE.Mesh(bubbleGeometry, bubbleMaterial);
+          bubble.position.set(
+            anchor.position[0],
+            anchor.position[1],
+            anchor.position[2]
+          );
+          anchorGroup.add(bubble);
+
+          const ringGeometry = new THREE.RingGeometry(
+            anchor.radius - 0.5,
+            anchor.radius,
+            32
+          );
+          const ringMaterial = new THREE.MeshBasicMaterial({
+            color: anchor.color,
+            transparent: true,
+            opacity: this.settings.uwbOpacity * 1.5,
+            side: THREE.DoubleSide,
+          });
+          const ring = new THREE.Mesh(ringGeometry, ringMaterial);
+          ring.position.set(anchor.position[0], 0.1, anchor.position[2]);
+          ring.rotation.x = -Math.PI / 2;
+          anchorGroup.add(ring);
+
+          const labelGeometry = new THREE.BoxGeometry(0.2, 0.2, 0.2);
+          const labelMaterial = new THREE.MeshBasicMaterial({
+            color: anchor.color,
+          });
+          const label = new THREE.Mesh(labelGeometry, labelMaterial);
+          label.position.set(
+            anchor.position[0],
+            anchor.position[1] + 2,
+            anchor.position[2]
+          );
+          anchorGroup.add(label);
+
+          this.uwbGroup.add(anchorGroup);
+        }
+
+        checkUWBHover() {
+          if (!this.settings.showUwbAnchors) {
+            this.hideTooltip();
+            return;
+          }
+
+          this.raycaster.setFromCamera(this.mouse, this.camera);
+
+          const uwbMarkers = [];
+          this.uwbGroup.children.forEach((anchorGroup) => {
+            const marker = anchorGroup.children.find(
+              (child) => child.geometry instanceof THREE.CylinderGeometry
+            );
+            if (marker) {
+              marker.userData.anchorData = anchorGroup.userData;
+              uwbMarkers.push(marker);
+            }
+          });
+
+          const intersects = this.raycaster.intersectObjects(uwbMarkers);
+
+          if (intersects.length > 0) {
+            const intersectedMarker = intersects[0].object;
+            const anchorData = intersectedMarker.userData.anchorData;
+
+            if (this.hoveredAnchor !== anchorData.id) {
+              this.hoveredAnchor = anchorData.id;
+              this.showTooltip(anchorData, intersects[0].point);
+
+              intersectedMarker.material.emissiveIntensity = 0.5;
+              document.body.style.cursor = 'pointer';
+            }
+          } else {
+            if (this.hoveredAnchor) {
+              this.hoveredAnchor = null;
+              this.hideTooltip();
+
+              this.uwbGroup.children.forEach((anchorGroup) => {
+                anchorGroup.children.forEach((child) => {
+                  if (child.geometry instanceof THREE.CylinderGeometry) {
+                    child.material.emissiveIntensity = 0.2;
+                  }
+                });
+              });
+              document.body.style.cursor = 'default';
+            }
+          }
+        }
+
+        showTooltip(anchorData, worldPosition) {
+          const anchorInfo = this.uwbAnchors.find(
+            (a) => a.id === anchorData.id
+          );
+          if (!anchorInfo) return;
+
+          const tooltip = document.getElementById('uwbTooltip');
+
+          document.getElementById('tooltipTitle').textContent = anchorInfo.name;
+          document.getElementById('tooltipId').textContent = anchorInfo.id;
+          document.getElementById(
+            'tooltipPosition'
+          ).textContent = `X: ${anchorInfo.position[0]}, Z: ${anchorInfo.position[2]}`;
+          document.getElementById(
+            'tooltipRange'
+          ).textContent = `${anchorInfo.radius}m`;
+          document.getElementById('tooltipStatus').textContent =
+            anchorInfo.status;
+          document.getElementById('tooltipDevices').textContent =
+            anchorInfo.devicesInRange;
+
+          const signalElement = document.getElementById('tooltipSignal');
+          if (anchorInfo.signalStrength) {
+            signalElement.textContent = `${anchorInfo.signalStrength} dBm`;
+          } else {
+            signalElement.textContent = 'N/A';
+          }
+
+          const statusDot = tooltip.querySelector('.status-dot');
+          switch (anchorInfo.status) {
+            case 'Online':
+              statusDot.style.backgroundColor = '#00ff00';
+              tooltip.style.borderColor = '#00ff00';
+              break;
+            case 'Schwach':
+              statusDot.style.backgroundColor = '#ffaa00';
+              tooltip.style.borderColor = '#ffaa00';
+              break;
+            case 'Offline':
+              statusDot.style.backgroundColor = '#ff0000';
+              tooltip.style.borderColor = '#ff0000';
+              break;
+          }
+
+          const vector = worldPosition.clone();
+          vector.project(this.camera);
+
+          const x = (vector.x * 0.5 + 0.5) * window.innerWidth;
+          const y = (vector.y * -0.5 + 0.5) * window.innerHeight;
+
+          tooltip.style.left = `${x + 15}px`;
+          tooltip.style.top = `${y - 50}px`;
+          tooltip.style.display = 'block';
+
+          const rect = tooltip.getBoundingClientRect();
+          if (rect.right > window.innerWidth) {
+            tooltip.style.left = `${x - rect.width - 15}px`;
+          }
+          if (rect.top < 0) {
+            tooltip.style.top = `${y + 15}px`;
+          }
+        }
+
+        hideTooltip() {
+          const tooltip = document.getElementById('uwbTooltip');
+          tooltip.style.display = 'none';
+        }
+
+        updateUWBOpacity() {
+          this.uwbGroup.children.forEach((anchorGroup) => {
+            anchorGroup.children.forEach((child) => {
+              if (child.material && child.material.transparent) {
+                if (child.geometry instanceof THREE.SphereGeometry) {
+                  child.material.opacity = this.settings.uwbOpacity;
+                } else if (child.geometry instanceof THREE.RingGeometry) {
+                  child.material.opacity = this.settings.uwbOpacity * 1.5;
+                }
+              }
+            });
+          });
+        }
+
+        setupEventListeners() {
+          document
+            .getElementById('connectBtn')
+            .addEventListener('click', () => this.connectSSE());
+          document
+            .getElementById('disconnectBtn')
+            .addEventListener('click', () => this.disconnectSSE());
+
+          document
+            .getElementById('visualMode')
+            .addEventListener('change', (e) => {
+              this.settings.visualMode = e.target.value;
+              console.log('Modus geändert zu:', this.settings.visualMode);
+              this.updateVisibility();
+            });
+
+          document
+            .getElementById('pointSize')
+            .addEventListener('input', (e) => {
+              this.settings.pointSize = parseFloat(e.target.value);
+              document.getElementById('pointSizeValue').textContent =
+                e.target.value;
+              this.updatePointSizes();
+            });
+
+          document
+            .getElementById('maxPoints')
+            .addEventListener('input', (e) => {
+              this.settings.maxPoints = parseInt(e.target.value);
+              document.getElementById('maxPointsValue').textContent =
+                e.target.value;
+            });
+
+          document
+            .getElementById('fadeSpeed')
+            .addEventListener('input', (e) => {
+              this.settings.fadeSpeed = parseFloat(e.target.value);
+              document.getElementById('fadeSpeedValue').textContent =
+                e.target.value;
+            });
+
+          document
+            .getElementById('historyTime')
+            .addEventListener('input', (e) => {
+              this.settings.historyTime = parseInt(e.target.value);
+              this.maxHistoryTime = this.settings.historyTime * 1000;
+              document.getElementById('historyTimeValue').textContent =
+                e.target.value;
+            });
+
+          document
+            .getElementById('autoRotate')
+            .addEventListener('change', (e) => {
+              this.settings.autoRotate = e.target.checked;
+            });
+
+          document
+            .getElementById('enableStats')
+            .addEventListener('change', (e) => {
+              this.settings.enableStats = e.target.checked;
+            });
+
+          document
+            .getElementById('enableFade')
+            .addEventListener('change', (e) => {
+              this.settings.enableFade = e.target.checked;
+            });
+
+          document
+            .getElementById('showUwbAnchors')
+            .addEventListener('change', (e) => {
+              this.settings.showUwbAnchors = e.target.checked;
+              this.uwbGroup.visible = e.target.checked;
+            });
+
+          document
+            .getElementById('uwbOpacity')
+            .addEventListener('input', (e) => {
+              this.settings.uwbOpacity = parseFloat(e.target.value);
+              document.getElementById('uwbOpacityValue').textContent =
+                e.target.value;
+              this.updateUWBOpacity();
+            });
+
+          document.getElementById('resetView').addEventListener('click', () => {
+            this.camera.position.set(20, 20, 20);
+            this.camera.lookAt(0, 0, 0);
+          });
+
+          document
+            .getElementById('clearHistory')
+            .addEventListener('click', () => {
+              this.clearHistory();
+            });
+
+          document
+            .getElementById('serverUrl')
+            .addEventListener('change', (e) => {
+              this.settings.serverUrl = e.target.value;
+            });
+
+          window.addEventListener('resize', () => this.onWindowResize());
+
+          window.addEventListener('keydown', (e) => this.handleKeyPress(e));
+
+          setTimeout(() => this.connectSSE(), 1000);
+        }
+
+        connectSSE() {
+          if (this.isConnected) {
+            console.log('Bereits verbunden');
+            return;
+          }
+
+          const serverUrl = document.getElementById('serverUrl').value;
+          this.settings.serverUrl = serverUrl;
+
+          try {
+            console.log(`Verbinde zu SSE Server: ${serverUrl}/events`);
+            this.updateConnectionStatus('connecting');
+
+            this.eventSource = new EventSource(`${serverUrl}/events`);
+
+            this.eventSource.onopen = (event) => {
+              console.log('SSE Verbindung hergestellt');
+              this.isConnected = true;
+              this.reconnectAttempts = 0;
+              this.updateConnectionStatus('connected');
+
+              document.getElementById('connectBtn').disabled = true;
+              document.getElementById('disconnectBtn').disabled = false;
+
+              this.fetchServerStatus();
+            };
+
+            this.eventSource.onmessage = (event) => {
+              try {
+                const message = JSON.parse(event.data);
+                this.handleSSEMessage(message);
+              } catch (error) {
+                console.error('SSE Message Parsing Error:', error);
+              }
+            };
+
+            this.eventSource.onerror = (event) => {
+              console.error('SSE Verbindungsfehler:', event);
+              this.handleSSEError();
+            };
+          } catch (error) {
+            console.error('SSE Verbindungsfehler:', error);
+            this.updateConnectionStatus('disconnected');
+          }
+        }
+
+        disconnectSSE() {
+          if (this.eventSource) {
+            this.eventSource.close();
+            this.eventSource = null;
+          }
+
+          this.isConnected = false;
+          this.updateConnectionStatus('disconnected');
+
+          document.getElementById('connectBtn').disabled = false;
+          document.getElementById('disconnectBtn').disabled = true;
+
+          console.log('SSE Verbindung getrennt');
+        }
+
+        handleSSEError() {
+          this.isConnected = false;
+          this.updateConnectionStatus('disconnected');
+
+          document.getElementById('connectBtn').disabled = false;
+          document.getElementById('disconnectBtn').disabled = true;
+
+          if (this.reconnectAttempts < this.maxReconnectAttempts) {
+            this.reconnectAttempts++;
+            console.log(
+              `Reconnect Versuch ${this.reconnectAttempts}/${this.maxReconnectAttempts} in ${this.reconnectDelay}ms`
+            );
+
+            setTimeout(() => {
+              if (!this.isConnected) {
+                this.connectSSE();
+              }
+            }, this.reconnectDelay);
+
+            this.reconnectDelay *= 1.5;
+          } else {
+            console.error('Max Reconnect Versuche erreicht');
+          }
+        }
+
+        fetchServerStatus() {
+          fetch(`${this.settings.serverUrl}/api/status`)
+            .then((response) => response.json())
+            .then((data) => {
+              document.getElementById('serverStatus').textContent =
+                data.mqtt_status || 'Unbekannt';
+            })
+            .catch((error) => {
+              console.error('Server Status Fehler:', error);
+              document.getElementById('serverStatus').textContent = 'Fehler';
+            });
+        }
+
+        updateConnectionStatus(status) {
+          const indicator = document.querySelector('.status-indicator');
+          const statusText = document.getElementById('connectionStatus');
+
+          indicator.className = `status-indicator status-${status}`;
+
+          switch (status) {
+            case 'connected':
+              statusText.innerHTML =
+                '<span class="status-indicator status-connected"></span>Verbunden';
+              break;
+            case 'connecting':
+              statusText.innerHTML =
+                '<span class="status-indicator status-connecting"></span>Verbinde...';
+              break;
+            default:
+              statusText.innerHTML =
+                '<span class="status-indicator status-disconnected"></span>Getrennt';
+          }
+        }
+
+        handleSSEMessage(message) {
+          const now = Date.now();
+          this.stats.latency = now - message.timestamp * 1000;
+          this.stats.lastMessageTime = now;
+
+          if (this.settings.enableStats) {
+            document.getElementById('latency').textContent = `${Math.round(
+              this.stats.latency
+            )}ms`;
+            document.getElementById('lastMessage').textContent =
+              new Date().toLocaleTimeString();
+          }
+
+          console.log(
+            'SSE Message empfangen:',
+            message.topic,
+            typeof message.data
+          );
+
+          try {
+            let parsedData;
+
+            if (typeof message.data === 'string') {
+              parsedData = JSON.parse(message.data);
+            } else {
+              parsedData = message.data;
+            }
+
+            switch (message.topic) {
+              case 'gpsno/v2/test/lidar/2d':
+                console.log('Verarbeite 2D Scan:', Object.keys(parsedData));
+                this.add2DScan(parsedData);
+                break;
+              case 'gpsno/v2/test/lidar/3d':
+                console.log(
+                  'Verarbeite 3D Punktwolke:',
+                  Object.keys(parsedData)
+                );
+                this.add3DPointcloud(parsedData);
+                break;
+              case 'gpsno/v2/test/lidar/status':
+                console.log('LiDAR Status:', parsedData);
+                break;
+              case 'heartbeat':
+                this.stats.heartbeatCount++;
+                document.getElementById('heartbeatCount').textContent =
+                  this.stats.heartbeatCount;
+                break;
+              default:
+                console.log('Unbekannte Nachricht:', message.topic, parsedData);
+            }
+          } catch (error) {
+            console.error('Fehler beim Parsen der SSE Daten:', error, message);
+          }
+        }
+
+        add2DScan(scanData) {
+          if (!scanData.ranges || scanData.ranges.length === 0) {
+            console.warn('Keine ranges in 2D Scan Daten');
+            return;
+          }
+
+          const ranges = scanData.ranges;
+          const angleMin = scanData.angle_min || -Math.PI;
+          const angleIncrement = scanData.angle_increment || 0.01;
+          const intensities = scanData.intensities || [];
+
+          const geometry = new THREE.BufferGeometry();
+          const positions = [];
+          const colors = [];
+
+          let validPoints = 0;
+          const maxRange = scanData.range_max || 50;
+          const minRange = scanData.range_min || 0.1;
+
+          for (
+            let i = 0;
+            i < ranges.length;
+            i += Math.max(
+              1,
+              Math.floor(ranges.length / this.settings.maxPoints)
+            )
+          ) {
+            const range = ranges[i];
+            const angle = angleMin + i * angleIncrement;
+            const intensity = intensities[i] || 128;
+
+            if (range > minRange && range < maxRange) {
+              const x = range * Math.cos(angle);
+              const y = 0.5;
+              const z = range * Math.sin(angle);
+
+              positions.push(x, y, z);
+
+              const normalizedRange = Math.min(range / 30, 1);
+              const normalizedIntensity = intensity / 255;
+
+              colors.push(
+                1 - normalizedRange + normalizedIntensity * 0.5,
+                normalizedIntensity,
+                normalizedRange
+              );
+
+              validPoints++;
+            }
+          }
+
+          if (validPoints === 0) {
+            console.warn('Keine gültigen Punkte für 2D Scan');
+            return;
+          }
+
+          geometry.setAttribute(
+            'position',
+            new THREE.Float32BufferAttribute(positions, 3)
+          );
+          geometry.setAttribute(
+            'color',
+            new THREE.Float32BufferAttribute(colors, 3)
+          );
+
+          const material = new THREE.PointsMaterial({
+            size: this.settings.pointSize,
+            vertexColors: true,
+            transparent: true,
+            opacity: 1.0,
+          });
+
+          const points = new THREE.Points(geometry, material);
+
+          const historyEntry = {
+            object: points,
+            timestamp: Date.now(),
+            initialOpacity: 1.0,
+          };
+
+          this.scan2dHistory.push(historyEntry);
+          this.scan2dGroup.add(points);
+
+          this.stats.scan2dCount++;
+          document.getElementById('scan2dCount').textContent =
+            this.stats.scan2dCount;
+
+          console.log(`2D Scan: ${validPoints} Punkte hinzugefügt`);
+        }
+
+        add3DPointcloud(pointcloudData) {
+          if (!pointcloudData.points || pointcloudData.points.length === 0) {
+            console.warn('Keine points in 3D Punktwolke Daten');
+            return;
+          }
+
+          const points = pointcloudData.points;
+          const intensities = pointcloudData.intensities || [];
+          const colors = pointcloudData.colors || [];
+
+          const geometry = new THREE.BufferGeometry();
+          const positions = [];
+          const vertexColors = [];
+
+          const step = Math.max(
+            1,
+            Math.floor(points.length / this.settings.maxPoints)
+          );
+          let validPoints = 0;
+
+          for (let i = 0; i < points.length; i += step) {
+            const point = points[i];
+
+            if (!point || point.length < 3) {
+              continue;
+            }
+
+            const intensity = intensities[i] || 128;
+            const color = colors[i] || [128, 128, 128];
+
+            positions.push(point[0], point[2], point[1]);
+
+            if (Array.isArray(color) && color.length === 3) {
+              vertexColors.push(color[0] / 255, color[1] / 255, color[2] / 255);
+            } else {
+              const norm = intensity / 255;
+              vertexColors.push(norm, norm * 0.8, norm * 0.6);
+            }
+
+            validPoints++;
+          }
+
+          if (validPoints === 0) {
+            console.warn('Keine gültigen Punkte für 3D Punktwolke');
+            return;
+          }
+
+          geometry.setAttribute(
+            'position',
+            new THREE.Float32BufferAttribute(positions, 3)
+          );
+          geometry.setAttribute(
+            'color',
+            new THREE.Float32BufferAttribute(vertexColors, 3)
+          );
+
+          const material = new THREE.PointsMaterial({
+            size: this.settings.pointSize * 1.5,
+            vertexColors: true,
+            transparent: true,
+            opacity: 1.0,
+          });
+
+          const pointCloud = new THREE.Points(geometry, material);
+
+          const historyEntry = {
+            object: pointCloud,
+            timestamp: Date.now(),
+            initialOpacity: 1.0,
+          };
+
+          this.pointcloudHistory.push(historyEntry);
+          this.pointcloudGroup.add(pointCloud);
+
+          this.stats.pointcloudCount++;
+          document.getElementById('pointcloudCount').textContent =
+            this.stats.pointcloudCount;
+
+          console.log(`3D Punktwolke: ${validPoints} Punkte hinzugefügt`);
+        }
+
+        updateHistory() {
+          const now = Date.now();
+
+          for (let i = this.scan2dHistory.length - 1; i >= 0; i--) {
+            const entry = this.scan2dHistory[i];
+            const age = now - entry.timestamp;
+
+            if (age > this.maxHistoryTime) {
+              this.scan2dGroup.remove(entry.object);
+              entry.object.geometry.dispose();
+              entry.object.material.dispose();
+              this.scan2dHistory.splice(i, 1);
+            } else if (this.settings.enableFade) {
+              const fadeProgress = age / this.maxHistoryTime;
+              const opacity = entry.initialOpacity * (1 - fadeProgress);
+              entry.object.material.opacity = Math.max(0, opacity);
+            }
+          }
+
+          for (let i = this.pointcloudHistory.length - 1; i >= 0; i--) {
+            const entry = this.pointcloudHistory[i];
+            const age = now - entry.timestamp;
+
+            if (age > this.maxHistoryTime) {
+              this.pointcloudGroup.remove(entry.object);
+              entry.object.geometry.dispose();
+              entry.object.material.dispose();
+              this.pointcloudHistory.splice(i, 1);
+            } else if (this.settings.enableFade) {
+              const fadeProgress = age / this.maxHistoryTime;
+              const opacity = entry.initialOpacity * (1 - fadeProgress);
+              entry.object.material.opacity = Math.max(0, opacity);
+            }
+          }
+
+          const totalObjects =
+            this.scan2dHistory.length + this.pointcloudHistory.length;
+          document.getElementById('activeObjects').textContent = totalObjects;
+        }
+
+        handleKeyPress(event) {
+          switch (event.key.toLowerCase()) {
+            case 'm':
+              this.toggleUI();
+              break;
+            case 'r':
+              this.camera.position.set(20, 20, 20);
+              this.camera.lookAt(0, 0, 0);
+              break;
+            case 'c':
+              this.clearHistory();
+              break;
+            case '1':
+              this.settings.visualMode = '2d';
+              document.getElementById('visualMode').value = '2d';
+              this.updateVisibility();
+              break;
+            case '2':
+              this.settings.visualMode = '3d';
+              document.getElementById('visualMode').value = '3d';
+              this.updateVisibility();
+              break;
+            case '3':
+              this.settings.visualMode = 'both';
+              document.getElementById('visualMode').value = 'both';
+              this.updateVisibility();
+              break;
+            case 'a':
+              this.settings.autoRotate = !this.settings.autoRotate;
+              document.getElementById('autoRotate').checked =
+                this.settings.autoRotate;
+              break;
+            case 'f':
+              this.settings.enableFade = !this.settings.enableFade;
+              document.getElementById('enableFade').checked =
+                this.settings.enableFade;
+              break;
+            case 'u':
+              this.settings.showUwbAnchors = !this.settings.showUwbAnchors;
+              this.uwbGroup.visible = this.settings.showUwbAnchors;
+              document.getElementById('showUwbAnchors').checked =
+                this.settings.showUwbAnchors;
+              break;
+          }
+        }
+
+        toggleUI() {
+          this.settings.uiVisible = !this.settings.uiVisible;
+          const controls = document.getElementById('controls');
+          const status = document.getElementById('status');
+          const keyboardHelp = document.getElementById('keyboardHelp');
+
+          if (this.settings.uiVisible) {
+            controls.classList.remove('hidden');
+            status.classList.remove('hidden');
+            keyboardHelp.style.display = 'block';
+            console.log('UI eingeblendet');
+          } else {
+            controls.classList.add('hidden');
+            status.classList.add('hidden');
+            keyboardHelp.style.display = 'none';
+            console.log('UI ausgeblendet');
+          }
+        }
+
+        clearHistory() {
+          this.scan2dHistory.forEach((entry) => {
+            this.scan2dGroup.remove(entry.object);
+            entry.object.geometry.dispose();
+            entry.object.material.dispose();
+          });
+          this.scan2dHistory = [];
+
+          this.pointcloudHistory.forEach((entry) => {
+            this.pointcloudGroup.remove(entry.object);
+            entry.object.geometry.dispose();
+            entry.object.material.dispose();
+          });
+          this.pointcloudHistory = [];
+
+          console.log('Historie gelöscht');
+        }
+
+        updateVisibility() {
+          switch (this.settings.visualMode) {
+            case '2d':
+              this.scan2dGroup.visible = true;
+              this.pointcloudGroup.visible = false;
+              console.log('Visualisierungsmodus: Nur 2D');
+              break;
+            case '3d':
+              this.scan2dGroup.visible = false;
+              this.pointcloudGroup.visible = true;
+              console.log('Visualisierungsmodus: Nur 3D');
+              break;
+            case 'both':
+              this.scan2dGroup.visible = true;
+              this.pointcloudGroup.visible = true;
+              console.log('Visualisierungsmodus: 2D + 3D');
+              break;
+          }
+        }
+
+        updatePointSizes() {
+          this.scan2dHistory.forEach((entry) => {
+            if (entry.object.material) {
+              entry.object.material.size = this.settings.pointSize;
+            }
+          });
+
+          this.pointcloudHistory.forEach((entry) => {
+            if (entry.object.material) {
+              entry.object.material.size = this.settings.pointSize * 1.5;
+            }
+          });
+        }
+
+        animate() {
+          requestAnimationFrame(() => this.animate());
+
+          this.updateHistory();
+
+          if (this.settings.autoRotate) {
+            this.scan2dGroup.rotation.y += 0.005;
+            this.pointcloudGroup.rotation.y += 0.002;
+          }
+
+          if (this.hoveredAnchor && this.settings.showUwbAnchors) {
+            const anchorInfo = this.uwbAnchors.find(
+              (a) => a.id === this.hoveredAnchor
+            );
+            if (anchorInfo) {
+              const worldPos = new THREE.Vector3(
+                anchorInfo.position[0],
+                anchorInfo.position[1] + 0.5,
+                anchorInfo.position[2]
+              );
+              this.showTooltip({ id: this.hoveredAnchor }, worldPos);
+            }
+          }
+
+          if (this.settings.enableStats) {
+            this.stats.frameCount++;
+            const now = Date.now();
+            if (now - this.stats.lastFpsTime >= 1000) {
+              this.stats.fps = this.stats.frameCount;
+              this.stats.frameCount = 0;
+              this.stats.lastFpsTime = now;
+              document.getElementById('fpsCounter').textContent =
+                this.stats.fps;
+            }
+          }
+
+          this.renderer.render(this.scene, this.camera);
+        }
+
+        onWindowResize() {
+          this.camera.aspect = window.innerWidth / window.innerHeight;
+          this.camera.updateProjectionMatrix();
+          this.renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+      }
+
+      window.addEventListener('load', () => {
+        const visualizer = new LidarSSEVisualizer();
+        console.log('LiDAR SSE Visualizer gestartet');
+      });
+    </script>
+  </body>
+</html>

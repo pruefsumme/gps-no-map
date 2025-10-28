@@ -1,0 +1,1566 @@
+class Canvas {
+  constructor() {
+    this.isConnected = false;
+    this.reconnectAttempts = 0;
+    this.maxReconnectAttempts = 5;
+    this.reconnectDelay = 2000;
+
+    this.scene = null;
+    this.camera = null;
+    this.renderer = null;
+    this.eventSource = null;
+
+    this.spatialDistribution = 0;
+    this.distributionBounds = {
+      minX: -50,
+      maxX: 50,
+      minY: -50,
+      maxY: 50,
+      minZ: 0,
+      maxZ: 0,
+    };
+
+    this.raycaster = new THREE.Raycaster();
+    this.mouse = new THREE.Vector2();
+
+    this.settings = {
+      pointSize: 0.5,
+      //maxPoints: 20000,
+      //visualMode: '2d',
+      //autoRotate: false,
+      enableStats: true,
+      //enableFade: true,
+      //fadeSpeed: 0.02,
+      //historyTime: 5,
+      serverUrl: 'http://localhost:5000',
+      uiVisible: true,
+      //showUwbAnchors: true,
+      //uwbOpacity: 0.3,
+    };
+
+    this.stats = {
+      //scan2dCount: 0,
+      //pointcloudCount: 0,
+      //heartbeatCount: 0,
+      lastFpsTime: 0,
+      frameCount: 0,
+      fps: 0,
+      lastMessageTime: 0,
+      latency: 0,
+    };
+
+    this.uwbGroup = new THREE.Group();
+    this.measurements = {};
+    this.stations = [];
+    this.stationPositions = {};
+    /*
+    {
+        id: 'A1',
+        position: [10, 0, 10],
+        radius: 15,
+        color: 0x00ff00,
+        name: 'Anker 1',
+        status: 'Online',
+        signalStrength: -42,
+        devicesInRange: 3,
+        lastSeen: new Date(),
+      },
+    */
+
+    this.init();
+    this.setupEventListeners();
+  }
+
+  init() {
+    const canvasContainer = document.getElementById('canvas');
+
+    this.scene = new THREE.Scene();
+    this.scene.background = new THREE.Color(0x111111);
+
+    this.camera = new THREE.PerspectiveCamera(
+      75,
+      window.innerWidth / window.innerHeight,
+      0.1,
+      1000
+    );
+    this.camera.position.set(0, 20, 30);
+    this.camera.lookAt(0, 0, 0);
+
+    this.renderer = new THREE.WebGLRenderer({ antialias: true });
+    this.renderer.setSize(window.innerWidth, window.innerHeight);
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    canvasContainer.appendChild(this.renderer.domElement);
+
+    this.setupCameraControls();
+    this.setupLighting();
+    this.setupGrid();
+
+    this.scene.add(this.uwbGroup);
+
+    this.animate();
+  }
+
+  setupCameraControls() {
+    let isMouseDown = false;
+    let mouseButton = 0;
+    let lastMouseX = 0;
+    let lastMouseY = 0;
+    let cameraDistance = 35;
+    let cameraAngleX = 0.5;
+    let cameraAngleY = 0.5;
+
+    this.keys = {
+      w: false,
+      a: false,
+      s: false,
+      d: false,
+      shift: false,
+      space: false,
+    };
+
+    this.cameraSpeed = 0.5;
+    this.cameraPosition = { x: 0, y: 20, z: 30 };
+    this.cameraTarget = { x: 0, y: 0, z: 0 };
+
+    const canvas = this.renderer.domElement;
+
+    canvas.addEventListener('mousedown', (e) => {
+      isMouseDown = true;
+      mouseButton = e.button;
+      lastMouseX = e.clientX;
+      lastMouseY = e.clientY;
+    });
+
+    canvas.addEventListener('mouseup', () => {
+      isMouseDown = false;
+    });
+
+    canvas.addEventListener('mousemove', (e) => {
+      this.mouse.x = (e.clientX / window.innerWidth) * 2 - 1;
+      this.mouse.y = -(e.clientY / window.innerHeight) * 2 + 1;
+
+      if (!isMouseDown) return;
+
+      const deltaX = e.clientX - lastMouseX;
+      const deltaY = e.clientY - lastMouseY;
+
+      if (mouseButton === 0) {
+        cameraAngleY -= deltaX * 0.01;
+        cameraAngleX -= deltaY * 0.01;
+        cameraAngleX = Math.max(
+          -Math.PI / 2,
+          Math.min(Math.PI / 2, cameraAngleX)
+        );
+
+        this.updateCameraRotation(cameraAngleX, cameraAngleY);
+      }
+
+      lastMouseX = e.clientX;
+      lastMouseY = e.clientY;
+    });
+
+    canvas.addEventListener('wheel', (e) => {
+      e.preventDefault();
+
+      const forward = this.getCameraForward();
+      const moveDistance = e.deltaY * 0.01;
+
+      this.cameraPosition.x += forward.x * moveDistance;
+      this.cameraPosition.y += forward.y * moveDistance;
+      this.cameraPosition.z += forward.z * moveDistance;
+
+      this.updateCameraPosition();
+    });
+
+    document.addEventListener('keydown', (e) => {
+      const key = e.key.toLowerCase();
+      if (key in this.keys) {
+        this.keys[key] = true;
+        e.preventDefault();
+      }
+      if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') {
+        this.keys.shift = true;
+        e.preventDefault();
+      }
+      if (e.code === 'Space') {
+        this.keys.space = true;
+        e.preventDefault();
+      }
+    });
+
+    document.addEventListener('keyup', (e) => {
+      const key = e.key.toLowerCase();
+      if (key in this.keys) {
+        this.keys[key] = false;
+      }
+      if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') {
+        this.keys.shift = false;
+      }
+      if (e.code === 'Space') {
+        this.keys.space = false;
+      }
+    });
+
+    this.updateCameraMovement = () => {
+      const speed = this.cameraSpeed;
+      const forward = this.getCameraForward();
+      const right = this.getCameraRight();
+
+      if (this.keys.w) {
+        this.cameraPosition.x += forward.x * speed;
+        this.cameraPosition.y += forward.y * speed;
+        this.cameraPosition.z += forward.z * speed;
+      }
+      if (this.keys.s) {
+        this.cameraPosition.x -= forward.x * speed;
+        this.cameraPosition.y -= forward.y * speed;
+        this.cameraPosition.z -= forward.z * speed;
+      }
+      if (this.keys.a) {
+        this.cameraPosition.x -= right.x * speed;
+        this.cameraPosition.y -= right.y * speed;
+        this.cameraPosition.z -= right.z * speed;
+      }
+      if (this.keys.d) {
+        this.cameraPosition.x += right.x * speed;
+        this.cameraPosition.y += right.y * speed;
+        this.cameraPosition.z += right.z * speed;
+      }
+
+      if (this.keys.space) {
+        this.cameraPosition.y += speed;
+      }
+      if (this.keys.shift) {
+        this.cameraPosition.y -= speed;
+      }
+
+      this.updateCameraPosition();
+    };
+
+    this.getCameraForward = () => {
+      const forward = new THREE.Vector3(0, 0, -1);
+      forward.applyQuaternion(this.camera.quaternion);
+      return forward;
+    };
+
+    this.getCameraRight = () => {
+      const right = new THREE.Vector3(1, 0, 0);
+      right.applyQuaternion(this.camera.quaternion);
+      return right;
+    };
+
+    this.updateCameraPosition = () => {
+      this.camera.position.set(
+        this.cameraPosition.x,
+        this.cameraPosition.y,
+        this.cameraPosition.z
+      );
+    };
+
+    this.updateCameraRotation = (angleX, angleY) => {
+      const lookDirection = {
+        x: Math.cos(angleX) * Math.cos(angleY),
+        y: Math.sin(angleX),
+        z: Math.cos(angleX) * Math.sin(angleY),
+      };
+
+      this.cameraTarget.x = this.cameraPosition.x + lookDirection.x;
+      this.cameraTarget.y = this.cameraPosition.y + lookDirection.y;
+      this.cameraTarget.z = this.cameraPosition.z + lookDirection.z;
+
+      this.camera.lookAt(
+        this.cameraTarget.x,
+        this.cameraTarget.y,
+        this.cameraTarget.z
+      );
+    };
+
+    this.updateCameraPosition = (distance, angleX, angleY) => {
+      if (distance !== undefined) {
+        this.cameraPosition.x = distance * Math.cos(angleX) * Math.cos(angleY);
+        this.cameraPosition.y = distance * Math.sin(angleX);
+        this.cameraPosition.z = distance * Math.cos(angleX) * Math.sin(angleY);
+        this.camera.position.set(
+          this.cameraPosition.x,
+          this.cameraPosition.y,
+          this.cameraPosition.z
+        );
+        this.camera.lookAt(0, 0, 0);
+      } else {
+        this.camera.position.set(
+          this.cameraPosition.x,
+          this.cameraPosition.y,
+          this.cameraPosition.z
+        );
+      }
+    };
+
+    this.updateCameraPosition();
+  }
+
+  setupLighting() {
+    const ambientLight = new THREE.AmbientLight(0x404040, 0.6);
+    this.scene.add(ambientLight);
+
+    const directionalLight = new THREE.DirectionalLight(0xffffff, 0.8);
+    directionalLight.position.set(50, 50, 50);
+    directionalLight.castShadow = true;
+    directionalLight.shadow.mapSize.width = 2048;
+    directionalLight.shadow.mapSize.height = 2048;
+    this.scene.add(directionalLight);
+
+    const pointLight = new THREE.PointLight(0x00ff88, 0.3, 100);
+    pointLight.position.set(0, 10, 0);
+    this.scene.add(pointLight);
+  }
+
+  setupGrid() {
+    this.gridHelper = new THREE.GridHelper(200, 100, 0x444444, 0x222222);
+    this.scene.add(this.gridHelper);
+
+    this.axesHelper = new THREE.AxesHelper(5);
+    this.scene.add(this.axesHelper);
+  }
+
+  setupEventListeners() {
+    setTimeout(() => this.connectToSSE(), 1000);
+  }
+
+  animate() {
+    requestAnimationFrame(() => this.animate());
+
+    //this.updateHistory();
+    this.updateCameraMovement();
+
+    if (this.settings.enableStats) {
+      this.stats.frameCount++;
+      const now = Date.now();
+      if (now - this.stats.lastFpsTime >= 1000) {
+        this.stats.fps = this.stats.frameCount;
+        this.stats.frameCount = 0;
+        this.stats.lastFpsTime = now;
+        document.getElementById('fps').textContent = this.stats.fps;
+      }
+    }
+
+    this.renderer.render(this.scene, this.camera);
+  }
+
+  resetCamera() {
+    this.cameraPosition = { x: 0, y: 20, z: 30 };
+    this.cameraTarget = { x: 0, y: 0, z: 0 };
+    this.camera.position.set(
+      this.cameraPosition.x,
+      this.cameraPosition.y,
+      this.cameraPosition.z
+    );
+    this.camera.lookAt(
+      this.cameraTarget.x,
+      this.cameraTarget.y,
+      this.cameraTarget.z
+    );
+    console.log('Kamera zurückgesetzt');
+  }
+
+  setCameraSpeed(speed) {
+    this.cameraSpeed = Math.max(0.1, Math.min(5.0, speed));
+    console.log(`Kamera-Geschwindigkeit: ${this.cameraSpeed}`);
+  }
+
+  handleSSEMessage(message) {
+    const now = Date.now();
+    this.stats.latency = now - message.timestamp * 1000;
+    this.stats.lastMessageTime = now;
+
+    if (this.settings.enableStats) {
+      document.getElementById('latency').textContent = `${Math.round(
+        this.stats.latency
+      )}ms`;
+    }
+
+    try {
+      let parsedData;
+      if (typeof message.data === 'string') {
+        parsedData = JSON.parse(message.data);
+      } else {
+        parsedData = message.data;
+      }
+
+      if (message.topic.startsWith('gpsno/v2/test/uwb')) {
+        const topicAfterUwb = message.topic.split('/uwb/')[1];
+        if (topicAfterUwb.startsWith('stations/')) {
+          this.addStation(parsedData);
+        } else if (topicAfterUwb.startsWith('measurements/')) {
+          this.addMeasurement(parsedData);
+        } else {
+          console.log('Unknown UWB topic:', message.topic);
+        }
+      } else {
+        switch (message.topic) {
+          case 'gpsno/v2/test/lidar/2d':
+            console.log('Processing 2D scan:', Object.keys(parsedData));
+            //this.add2DScan(parsedData);
+            break;
+          case 'gpsno/v2/test/lidar/3d':
+            console.log('Processing 3D point cloud:', Object.keys(parsedData));
+            //this.add3DPointcloud(parsedData);
+            break;
+          case 'gpsno/v2/test/lidar/status':
+            console.log('LiDAR Status:', parsedData);
+            break;
+          case 'heartbeat':
+            this.stats.heartbeatCount++;
+            //document.getElementById('heartbeatCount').textContent = this.stats.heartbeatCount;
+            break;
+          default:
+            console.log('Unknown message:', message.topic, parsedData);
+        }
+      }
+    } catch (error) {
+      console.error('Error parsing SSE data:', error, message);
+    }
+  }
+
+  connectToSSE() {
+    if (this.isConnected) {
+      console.log('Already connected to SSE');
+      return;
+    }
+
+    const serverUrl = this.settings.serverUrl;
+
+    try {
+      this.updateServerStatus('connecting');
+      this.eventSource = new EventSource(`${serverUrl}/events`);
+
+      this.eventSource.onopen = () => {
+        this.isConnected = true;
+        this.reconnectAttempts = 0;
+
+        this.updateServerStatus('connected');
+        console.log('Connected to SSE');
+
+        this.fetchServerStatus();
+      };
+
+      this.eventSource.onmessage = (event) => {
+        try {
+          const data = JSON.parse(event.data);
+          this.handleSSEMessage(data);
+        } catch (error) {
+          console.error('Error processing SSE message:', error);
+        }
+      };
+
+      this.eventSource.onerror = (event) => {
+        console.error('SSE Verbindungsfehler:', event);
+        this.handleSSEError();
+      };
+    } catch (error) {
+      console.error('Error creating EventSource:', error);
+      this.updateConnectionStatus('disconnected');
+    }
+  }
+
+  fetchServerStatus() {
+    console.log(
+      `Fetching server status from: ${this.settings.serverUrl}/api/status`
+    );
+    fetch(`${this.settings.serverUrl}/api/status`)
+      .then((response) => response.json())
+      .then((data) => {
+        console.log('Server status:', data);
+        //document.getElementById('serverStatus').textContent = data.mqtt_status || 'Unbekannt';
+      })
+      .catch((error) => {
+        console.error('Error fetching server status:', error);
+        //document.getElementById('serverStatus').textContent = 'Fehler';
+      });
+  }
+
+  addMeasurement(message) {
+    const sourceAddr = this.standardizeMac(message.source);
+    let hasChanged = false;
+
+    if (!(sourceAddr in this.measurements)) {
+      this.measurements[sourceAddr] = message.data;
+      hasChanged = true;
+    } else {
+      message.data.forEach((msg) => {
+        const measurementIndex = this.measurements[sourceAddr].findIndex(
+          (m) => {
+            const measurementTargetAddr = this.standardizeMac(m.target);
+            const messageTargetAddr = this.standardizeMac(msg.target);
+            return measurementTargetAddr === messageTargetAddr;
+          }
+        );
+
+        if (measurementIndex !== -1) {
+          if (this.measurements[sourceAddr][measurementIndex] !== msg) {
+            this.measurements[sourceAddr][measurementIndex] = msg;
+            hasChanged = true;
+          }
+        } else {
+          this.measurements[sourceAddr].push(msg);
+          hasChanged = true;
+        }
+      });
+    }
+
+    if (hasChanged) {
+      this.calcStationPosition();
+      console.log('Measurements', this.measurements);
+    }
+  }
+
+  addStation(message) {
+    const existingStation = this.stations.find(
+      (s) => s.mac_address === message.mac_address
+    );
+    if (!existingStation) {
+      this.stations.push(message);
+      this.calcStationPosition();
+
+      console.log(this.stations);
+    }
+  }
+
+  calcStationPosition() {
+    const allStations = [...this.stations];
+    this.stationPositions = {};
+
+    if (allStations.length === 0) {
+      this.updateStationVisuals();
+      return;
+    }
+
+    if (allStations.length === 1) {
+      const stationAddr = this.standardizeMac(station[0].mac_address);
+      this.stationPositions[stationAddr] = { x: 0, y: 0, z: 0 };
+      this.updateStationVisuals();
+      return;
+    }
+
+    const hasMeasurements = Object.keys(this.measurements).length > 0;
+    if (!hasMeasurements) {
+      allStations.forEach((station) => {
+        const stationAddr = this.standardizeMac(station.mac_address);
+        this.stationPositions[stationAddr] = { x: 0, y: 0, z: 0 };
+      });
+      this.updateStationVisuals();
+      return;
+    }
+
+    this.positionStationsDynamically();
+    this.updateStationVisuals();
+  }
+
+  positionStationsDynamically() {
+    const positioned = new Set();
+    const connectionGraph = this.buildConnectionGraph();
+
+    console.log(
+      'Verbindungsgraph erstellt:',
+      connectionGraph.size,
+      'Verbindungen'
+    );
+
+    const startStation = this.findBestStartStation(connectionGraph);
+    const startAddr = this.standardizeMac(startStation.mac_address);
+    this.stationPositions[startAddr] = { x: 0, y: 0, z: 0 };
+    positioned.add(startAddr);
+
+    console.log(`Startstation: ${startStation.mac_address} bei (0,0,0)`);
+
+    while (positioned.size < this.stations.length) {
+      const nextStation = this.findNextStationToPosition(
+        positioned,
+        connectionGraph
+      );
+
+      if (!nextStation) {
+        this.stations.forEach((station) => {
+          const addr = this.standardizeMac(station.mac_address);
+          if (!positioned.has(addr)) {
+            this.stationPositions[addr] = { x: 0, y: 0, z: 0 };
+            positioned.add(addr);
+            console.log(
+              `Station ${station.mac_address} ohne Verbindung bei (0,0,0)`
+            );
+          }
+        });
+        break;
+      }
+
+      const newPosition = this.calculateOptimalPosition(
+        nextStation,
+        positioned,
+        connectionGraph
+      );
+      const nextAddr = this.standardizeMac(nextStation.mac_address);
+      this.stationPositions[nextAddr] = newPosition;
+      positioned.add(nextAddr);
+
+      console.log(
+        `Station ${nextStation.mac_address} bei (${newPosition.x.toFixed(
+          2
+        )}, ${newPosition.y.toFixed(2)})`
+      );
+    }
+  }
+
+  buildConnectionGraph() {
+    const graph = new Map();
+
+    Object.keys(this.measurements).forEach((sourceAddr) => {
+      this.measurements[sourceAddr].forEach((measurement) => {
+        const targetAddr = this.standardizeMac(measurement.target);
+        const distance = measurement.value;
+
+        const key1 = `${sourceAddr}-${targetAddr}`;
+        const key2 = `${targetAddr}-${sourceAddr}`;
+
+        graph.set(key1, distance);
+        graph.set(key2, distance);
+      });
+    });
+
+    return graph;
+  }
+
+  findBestStartStation(connectionGraph) {
+    const connectionCounts = new Map();
+
+    this.stations.forEach((station) => {
+      const addr = this.standardizeMac(station.mac_address);
+      let count = 0;
+
+      for (const key of connectionGraph.keys()) {
+        if (key.startsWith(addr + '-')) {
+          count++;
+        }
+      }
+
+      connectionCounts.set(station, count);
+    });
+
+    let bestStation = this.stations[0];
+    let maxConnections = 0;
+
+    for (const [station, count] of connectionCounts) {
+      if (count > maxConnections) {
+        maxConnections = count;
+        bestStation = station;
+      }
+    }
+
+    console.log(
+      `Beste Startstation: ${bestStation.mac_address} mit ${maxConnections} Verbindungen`
+    );
+    return bestStation;
+  }
+
+  findNextStationToPosition(positioned, connectionGraph) {
+    for (const station of this.stations) {
+      const addr = this.standardizeMac(station.mac_address);
+      if (positioned.has(addr)) continue;
+
+      for (const positionedAddr of positioned) {
+        const key = `${positionedAddr}-${addr}`;
+        if (connectionGraph.has(key)) {
+          return station;
+        }
+      }
+    }
+
+    return null;
+  }
+
+  calculateOptimalPosition(station, positioned, connectionGraph) {
+    const stationAddr = this.standardizeMac(station.mac_address);
+    const constraints = [];
+
+    for (const positionedAddr of positioned) {
+      const key = `${positionedAddr}-${stationAddr}`;
+      if (connectionGraph.has(key)) {
+        const distance = connectionGraph.get(key);
+        const position = this.stationPositions[positionedAddr];
+
+        constraints.push({
+          position: position,
+          distance: distance,
+          addr: positionedAddr,
+        });
+      }
+    }
+
+    console.log(
+      `Positioniere ${station.mac_address} mit ${constraints.length} Constraints, Distribution: ${this.spatialDistribution}`
+    );
+
+    if (constraints.length === 0) {
+      return this.calculateFallbackPosition(positioned.size);
+    }
+
+    if (constraints.length === 1) {
+      return this.calculateSingleConstraintPosition(
+        constraints[0],
+        positioned.size
+      );
+    }
+
+    if (constraints.length >= 2) {
+      return this.calculateMultiConstraintPosition(
+        constraints,
+        positioned.size
+      );
+    }
+  }
+
+  calculateMultiConstraintPosition(constraints, stationIndex) {
+    const trilaterationResult = this.trilateratePosition(constraints);
+
+    if (trilaterationResult && this.spatialDistribution < 0.3) {
+      return trilaterationResult;
+    }
+
+    return this.calculateDistributedPosition(
+      constraints,
+      trilaterationResult,
+      stationIndex
+    );
+  }
+
+  calculateDistributedPosition(constraints, exactPosition, stationIndex) {
+    if (!exactPosition) {
+      return this.calculateApproximatePosition(constraints, stationIndex);
+    }
+
+    const spreadFactor = this.spatialDistribution;
+    const centroid = this.calculateCentroid(constraints);
+    const directionVector = {
+      x: exactPosition.x - centroid.x,
+      y: exactPosition.y - centroid.y,
+    };
+
+    const enhancedPosition = {
+      x: centroid.x + directionVector.x * (1 + spreadFactor),
+      y: centroid.y + directionVector.y * (1 + spreadFactor),
+      z: 0,
+    };
+
+    return this.clampToBounds(enhancedPosition);
+  }
+
+  calculateApproximatePosition(constraints, stationIndex) {
+    const centroid = this.calculateCentroid(constraints);
+    const avgDistance =
+      constraints.reduce((sum, c) => sum + c.distance, 0) / constraints.length;
+
+    const baseAngle =
+      stationIndex * ((2 * Math.PI) / Math.max(4, this.stations.length));
+    const spreadAngle = this.spatialDistribution * Math.PI;
+    const finalAngle = baseAngle + (Math.random() - 0.5) * spreadAngle;
+
+    const radius = avgDistance * (0.8 + this.spatialDistribution * 0.4);
+
+    return this.clampToBounds({
+      x: centroid.x + radius * Math.cos(finalAngle),
+      y: centroid.y + radius * Math.sin(finalAngle),
+      z: 0,
+    });
+  }
+
+  calculateCentroid(constraints) {
+    const sum = constraints.reduce(
+      (acc, c) => ({
+        x: acc.x + c.position.x,
+        y: acc.y + c.position.y,
+      }),
+      { x: 0, y: 0 }
+    );
+
+    return {
+      x: sum.x / constraints.length,
+      y: sum.y / constraints.length,
+    };
+  }
+
+  clampToBounds(position) {
+    return {
+      x: Math.max(
+        this.distributionBounds.minX,
+        Math.min(this.distributionBounds.maxX, position.x)
+      ),
+      y: Math.max(
+        this.distributionBounds.minY,
+        Math.min(this.distributionBounds.maxY, position.y)
+      ),
+      z: Math.max(
+        this.distributionBounds.minZ,
+        Math.min(this.distributionBounds.maxZ, position.z)
+      ),
+    };
+  }
+
+  setSpatialDistribution(value) {
+    this.spatialDistribution = Math.max(0.0, Math.min(1.0, value));
+    console.log(`Räumliche Verteilung auf ${this.spatialDistribution} gesetzt`);
+    console.log(
+      `${
+        this.spatialDistribution * 100
+      }% Flächigkeit (0% = linear, 100% = maximal verteilt)`
+    );
+
+    this.calcStationPosition();
+  }
+
+  setDistributionBounds(minX, maxX, minY, maxY, minZ = 0, maxZ = 0) {
+    this.distributionBounds = { minX, maxX, minY, maxY, minZ, maxZ };
+    console.log(`Verteilungsbereich gesetzt:`, this.distributionBounds);
+
+    this.calcStationPosition();
+  }
+
+  calculateSingleConstraintPosition(constraint, stationIndex) {
+    const baseAngle = stationIndex * (Math.PI / 4);
+
+    if (this.spatialDistribution < 0.1) {
+      return {
+        x: constraint.position.x + constraint.distance,
+        y: constraint.position.y,
+        z: 0,
+      };
+    } else {
+      const spreadAngle = this.spatialDistribution * Math.PI;
+      const actualAngle = baseAngle * spreadAngle;
+
+      return {
+        x: constraint.position.x + constraint.distance * Math.cos(actualAngle),
+        y: constraint.position.y + constraint.distance * Math.sin(actualAngle),
+        z: 0,
+      };
+    }
+  }
+
+  calculateFallbackPosition(stationIndex) {
+    if (this.spatialDistribution < 0.1) {
+      return {
+        x: stationIndex * 5,
+        y: 0,
+        z: 0,
+      };
+    } else {
+      const angle =
+        (stationIndex * 2 * Math.PI) / Math.max(4, this.stations.length);
+      const radius = this.spatialDistribution * 10;
+
+      return {
+        x: radius * Math.cos(angle),
+        y: radius * Math.sin(angle),
+        z: 0,
+      };
+    }
+  }
+
+  trilateratePosition(constraints) {
+    const [c1, c2] = constraints;
+
+    const x1 = c1.position.x,
+      y1 = c1.position.y,
+      r1 = c1.distance;
+    const x2 = c2.position.x,
+      y2 = c2.position.y,
+      r2 = c2.distance;
+
+    const d = Math.sqrt(Math.pow(x2 - x1, 2) + Math.pow(y2 - y1, 2));
+
+    if (d === 0 || d > r1 + r2 || d < Math.abs(r1 - r2)) {
+      console.warn('Trilateration nicht möglich, verwende Schätzung');
+      return {
+        x: c1.position.x + r1,
+        y: c1.position.y,
+        z: 0,
+      };
+    }
+
+    const a = (r1 * r1 - r2 * r2 + d * d) / (2 * d);
+    const h = Math.sqrt(r1 * r1 - a * a);
+
+    const cx = x1 + (a * (x2 - x1)) / d;
+    const cy = y1 + (a * (y2 - y1)) / d;
+
+    const x = cx + (h * (y2 - y1)) / d;
+    const y = cy - (h * (x2 - x1)) / d;
+
+    if (constraints.length >= 3) {
+      const c3 = constraints[2];
+      const actualDist = Math.sqrt(
+        Math.pow(x - c3.position.x, 2) + Math.pow(y - c3.position.y, 2)
+      );
+      const expectedDist = c3.distance;
+
+      if (Math.abs(actualDist - expectedDist) > 0.5) {
+        console.log(
+          `Trilateration Abweichung: ${Math.abs(
+            actualDist - expectedDist
+          ).toFixed(2)}m`
+        );
+      }
+    }
+
+    return { x: x, y: y, z: 0 };
+  }
+
+  analyzeMeasurementConnections() {
+    const connections = new Map();
+    const stationAddrs = this.stations.map((s) =>
+      this.standardizeMac(s.mac_address)
+    );
+
+    Object.keys(this.measurements).forEach((sourceAddr) => {
+      this.measurements[sourceAddr].forEach((measurement) => {
+        const targetAddr = this.standardizeMac(measurement.target);
+        const distance = measurement.value;
+
+        const key1 = `${sourceAddr}-${targetAddr}`;
+        const key2 = `${targetAddr}-${sourceAddr}`;
+
+        connections.set(key1, distance);
+        connections.set(key2, distance);
+
+        console.log(
+          `Connection: ${sourceAddr} <-> ${targetAddr} = ${distance} `
+        );
+      });
+    });
+
+    const anchors = this.stations
+      .filter((s) => s.type === 'ANCHOR')
+      .slice(0, 3);
+    let triangleConnections = 0;
+
+    if (anchors.length >= 3) {
+      for (let i = 0; i < 3; i++) {
+        for (let j = i + 1; j < 3; j++) {
+          const anchorA = this.standardizeMac(anchors[i]);
+          const anchorB = this.standardizeMac(anchors[j]);
+          const key = `${anchorA}-${anchorB}`;
+          if (connections.has(key)) {
+            triangleConnections++;
+            console.log(`Verbindung ${i + 1}-${j + 1} vorhanden`);
+          } else {
+            console.log(`Verbindung ${i + 1}-${j + 1} fehlt`);
+          }
+        }
+      }
+    }
+
+    const canTrilaterate = triangleConnections >= 2;
+    const canChainPosition = connections.size > 0;
+
+    console.log(`Trilateration: ${canTrilaterate} (${triangleConnections}/3)`);
+    console.log(`Chain: ${canChainPosition}`);
+
+    return {
+      connections,
+      canTrilaterate,
+      canChainPosition,
+      triangleConnections,
+    };
+  }
+
+  standardizeMac(mac) {
+    if (!mac) return '';
+    return mac.toString().replaceAll(':', '').replaceAll('-', '').toLowerCase();
+  }
+
+  positionByChain(analysis) {
+    const { connections } = analysis;
+    const positioned = new Set();
+
+    const firstStation = this.stations[0];
+    const firstStationAddr = this.standardizeMac(firstStation);
+    this.stationPositions[firstStationAddr] = { x: 0, y: 0, z: 0 };
+    positioned.add(firstStationAddr);
+
+    let angle = 0;
+    const angleIncrement = Math.PI / 3;
+
+    while (positioned.size < this.stations.length) {
+      let foundNew = false;
+
+      this.stations.forEach((station) => {
+        const stationAddr = this.standardizeMac(station.mac_address);
+        if (positioned.has(stationAddr)) return;
+
+        for (const positionedAddr of positioned) {
+          const key1 = `${positionedAddr}-${stationAddr}`;
+          const key2 = `${stationAddr}-${positionedAddr}`;
+
+          if (connections.has(key1) || connections.has(key2)) {
+            const distance = connections.get(key1) || connections.get(key2);
+            const basePos = this.stationPositions[positionedAddr];
+
+            const newPosition = {
+              x: basePos.x + distance * Math.cos(angle),
+              y: basePos.y + distance * Math.sin(angle),
+              z: 0,
+            };
+
+            this.stationPositions[stationAddr] = newPosition;
+            positioned.add(stationAddr);
+
+            angle += angleIncrement;
+            foundNew = true;
+            break;
+          }
+        }
+      });
+
+      if (!foundNew) {
+        this.stations.forEach((station, i) => {
+          const stationAddr = this.standardizeMac(station.mac_address);
+          if (!positioned.has(stationAddr)) {
+            const hash = this.generateDeterministicHash(station.mac_address);
+            const fallbackAngle = (i * Math.PI) / 2 + (hash % 100) / 100;
+            const fallbackRadius = 3 + (hash % 50) / 25;
+
+            this.stationPositions[stationAddr] = {
+              x: fallbackRadius * Math.cos(fallbackAngle),
+              y: fallbackRadius * Math.sin(fallbackAngle),
+              z: 0,
+            };
+
+            positioned.add(stationAddr);
+          }
+        });
+        break;
+      }
+    }
+  }
+
+  generateDeterministicHash(macAddress) {
+    let hash = 0;
+    const str = macAddress.toString();
+
+    for (let i = 0; i < str.length; i++) {
+      const char = str.charCodeAt(i);
+      hash = (hash << 5) - hash + char;
+      hash = hash & hash;
+    }
+
+    return Math.abs(hash);
+  }
+
+  arrangeStationsWithDistances() {
+    this.stations.forEach((station, i) => {
+      const stationAddr = this.standardizeMac(station.mac_address);
+      if (i === 0) {
+        this.stationPositions[stationAddr] = { x: 0, y: 0, z: 0 };
+      } else {
+        const distance = this.getDistanceBetweenStations(
+          this.stations[0],
+          station
+        );
+
+        if (distance !== null) {
+          const angle = i * ((2 * Math.PI) / this.stations.length);
+          this.stationPositions[stationAddr] = {
+            x: distance * Math.cos(angle),
+            y: distance * Math.sin(angle),
+            z: 0,
+          };
+        } else {
+          const angle = i * ((2 * Math.PI) / this.stations.length);
+          const radius = 5;
+          this.stationPositions[stationAddr] = {
+            x: radius * Math.cos(angle),
+            y: radius * Math.sin(angle),
+            z: 0,
+          };
+        }
+      }
+    });
+  }
+
+  addDistanceLabel(posA, posB, distance) {}
+
+  addStationLabel(stationGroup, station, position) {}
+
+  createMeasurementLine(pos1, pos2, distance, sourceMac, targetMac) {
+    const actualDistance = Math.sqrt(
+      Math.pow(pos2.x - pos1.x, 2) +
+        Math.pow(pos2.y - pos1.y, 2) +
+        Math.pow(pos2.z - pos1.z, 2)
+    );
+
+    console.log(`Linie: ${sourceMac} -> ${targetMac}`);
+    console.log(`  Gemessene Distanz: ${distance}m`);
+    console.log(`  Reale Position-Distanz: ${actualDistance.toFixed(2)}m`);
+    console.log(
+      `  Abweichung: ${Math.abs(actualDistance - distance).toFixed(2)}m`
+    );
+
+    const points = [
+      new THREE.Vector3(pos1.x, pos1.z, pos1.y),
+      new THREE.Vector3(pos2.x, pos2.z, pos2.y),
+    ];
+
+    const geometry = new THREE.BufferGeometry().setFromPoints(points);
+
+    const normalizedDistance = Math.min(distance / 25, 1);
+    const color = new THREE.Color().setHSL(
+      0.3 - normalizedDistance * 0.3,
+      0.8,
+      0.5
+    );
+
+    const material = new THREE.LineBasicMaterial({
+      color: color,
+      transparent: true,
+      opacity: 0.8,
+      linewidth: 2,
+    });
+
+    const line = new THREE.Line(geometry, material);
+    line.userData = {
+      isMeasurementLine: true,
+      distance: distance,
+      actualDistance: actualDistance,
+      sourceMac: sourceMac,
+      targetMac: targetMac,
+    };
+
+    this.uwbGroup.add(line);
+
+    this.addDistanceLabelToLine(pos1, pos2, distance);
+  }
+
+  addDistanceLabelToLine(pos1, pos2, distance) {
+    const midpoint = {
+      x: (pos1.x + pos2.x) / 2,
+      y: (pos1.y + pos2.y) / 2,
+      z: (pos1.z + pos2.z) / 2 + 0.5,
+    };
+
+    const canvas = document.createElement('canvas');
+    const context = canvas.getContext('2d');
+    canvas.width = 120;
+    canvas.height = 32;
+
+    context.fillStyle = 'rgba(0, 0, 0, 0.8)';
+    context.fillRect(0, 0, canvas.width, canvas.height);
+
+    context.fillStyle = '#ffffff';
+    context.font = 'bold 14px Arial';
+    context.textAlign = 'center';
+    context.fillText(`${distance}m`, canvas.width / 2, 20);
+
+    const texture = new THREE.CanvasTexture(canvas);
+    const labelMaterial = new THREE.MeshBasicMaterial({
+      map: texture,
+      transparent: true,
+    });
+
+    const labelGeometry = new THREE.PlaneGeometry(1.5, 0.4);
+    const label = new THREE.Mesh(labelGeometry, labelMaterial);
+    label.position.set(midpoint.x, midpoint.z, midpoint.y);
+    label.userData = { isMeasurementLine: true };
+
+    this.uwbGroup.add(label);
+  }
+
+  drawMeasurementLines() {
+    this.uwbGroup.children = this.uwbGroup.children.filter(
+      (child) => !child.userData.isMeasurementLine
+    );
+
+    console.log(
+      'Zeichne Measurement-Linien für',
+      Object.keys(this.measurements).length,
+      'Quellen'
+    );
+
+    Object.keys(this.measurements).forEach((sourceAddr) => {
+      const sourceStation = this.stations.find(
+        (s) => this.standardizeMac(s.mac_address) === sourceAddr
+      );
+
+      if (!sourceStation) {
+        console.warn(`Source Station nicht gefunden für: ${sourceAddr}`);
+        return;
+      }
+
+      const sourcePos = this.stationPositions[sourceAddr];
+      if (!sourcePos) {
+        console.warn(
+          `Source Position nicht gefunden für: ${sourceStation.mac_address}`
+        );
+        return;
+      }
+
+      this.measurements[sourceAddr].forEach((measurement) => {
+        const targetAddr = this.standardizeMac(measurement.target);
+
+        const targetStation = this.stations.find(
+          (s) => this.standardizeMac(s.mac_address) === targetAddr
+        );
+
+        if (!targetStation) {
+          console.warn(
+            `Target Station nicht gefunden für: ${measurement.target}`
+          );
+          return;
+        }
+
+        const targetPos = this.stationPositions[targetAddr];
+        if (!targetPos) {
+          console.warn(
+            `Target Position nicht gefunden für: ${targetStation.mac_address}`
+          );
+          return;
+        }
+
+        const connectionId = this.getConnectionId(sourceAddr, targetAddr);
+        if (this.drawnConnections && this.drawnConnections.has(connectionId)) {
+          console.log(`Verbindung bereits gezeichnet: ${connectionId}`);
+          return;
+        }
+
+        console.log(
+          `Zeichne Messung: ${sourceStation.mac_address} -> ${targetStation.mac_address} = ${measurement.value}m`
+        );
+        this.createMeasurementLine(
+          sourcePos,
+          targetPos,
+          measurement.value,
+          sourceStation.mac_address,
+          targetStation.mac_address
+        );
+
+        if (!this.drawnConnections) {
+          this.drawnConnections = new Set();
+        }
+        this.drawnConnections.add(connectionId);
+      });
+    });
+
+    this.drawnConnections = new Set();
+  }
+
+  getConnectionId(addr1, addr2) {
+    const sorted = [addr1, addr2].sort();
+    return `${sorted[0]}<->${sorted[1]}`;
+  }
+
+  renderStationAtPosition(station, position) {
+    const stationGroup = new THREE.Group();
+    stationGroup.userData = {
+      mac_address: station.mac_address,
+      type: station.type,
+      id: station.id,
+      isStation: true,
+    };
+
+    const color = station.type === 'ANCHOR' ? '#00ff00' : '#ff6600';
+    const emissiveColor = station.type === 'ANCHOR' ? '#004400' : '#440000';
+
+    const markerGeometry =
+      station.type === 'ANCHOR'
+        ? new THREE.CylinderGeometry(0.3, 0.3, 1, 8)
+        : new THREE.SphereGeometry(0.4, 8, 6);
+
+    const markerMaterial = new THREE.MeshLambertMaterial({
+      color: color,
+      emissive: emissiveColor,
+      emissiveIntensity: 0.3,
+    });
+
+    const marker = new THREE.Mesh(markerGeometry, markerMaterial);
+    marker.position.set(position.x, position.z, position.y);
+    stationGroup.add(marker);
+
+    //this.addStationLabel(stationGroup, station, position);
+
+    this.uwbGroup.add(stationGroup);
+  }
+
+  arrangeStationsInCircle() {
+    const radius = 5;
+    const angleStep = (2 * Math.PI) / this.stations.length;
+
+    this.stations.forEach((station, index) => {
+      const angle = index * angleStep;
+      this.stationPositions[station.mac_address] = {
+        x: radius * Math.cos(angle),
+        y: radius * Math.sin(angle),
+        z: 0,
+      };
+    });
+
+    console.log('Stationen im Kreis angeordnet');
+  }
+
+  updateStationVisuals() {
+    const toRemove = [];
+    this.uwbGroup.children.forEach((child) => {
+      if (child.userData.isStation || child.userData.isMeasurementLine) {
+        toRemove.push(child);
+      }
+    });
+
+    toRemove.forEach((child) => {
+      this.uwbGroup.remove(child);
+      if (child.geometry) child.geometry.dispose();
+      if (child.material) {
+        if (Array.isArray(child.material)) {
+          child.material.forEach((mat) => mat.dispose());
+        } else {
+          child.material.dispose();
+        }
+      }
+    });
+
+    this.stations.forEach((station) => {
+      const stationAddr = this.standardizeMac(station.mac_address);
+      const position = this.stationPositions[stationAddr];
+      if (!position) return;
+
+      this.renderStationAtPosition(station, position);
+    });
+
+    this.drawMeasurementLines();
+  }
+
+  calcPositionByTrilateration(station, refAnchors) {
+    const distances = [];
+
+    refAnchors.forEach((anchor) => {
+      const anchorAddr = this.standardizeMac(anchor.mac_address);
+      const distance = this.getDistanceBetweenStations(
+        station.mac_address,
+        anchor.mac_address
+      );
+
+      if (distance !== null) {
+        distances.push({
+          anchor: anchor.mac_address,
+          distance: distance,
+          position: this.stationPositions[anchorAddr],
+        });
+      }
+    });
+
+    if (distances.length < 3) {
+      console.warn(
+        `Nicht genügend Distanzmessungen für ${station.mac_address}: ${distances.length}/3`
+      );
+      return null;
+    }
+
+    const [pA, pB, pC] = distances;
+    const [x1, y1] = [pA.position.x, pA.position.y];
+    const [x2, y2] = [pB.position.x, pB.position.y];
+    const [x3, y3] = [pC.position.x, pC.position.y];
+    const [r1, r2, r3] = [pA.distance, pB.distance, pC.distance];
+
+    const A = 2 * x2 - 2 * x1;
+    const B = 2 * y2 - 2 * y1;
+    const C =
+      Math.pow(r1, 2) -
+      Math.pow(r2, 2) -
+      Math.pow(x1, 2) +
+      Math.pow(x2, 2) -
+      Math.pow(y1, 2) +
+      Math.pow(y2, 2);
+    const D = 2 * x3 - 2 * x2;
+    const E = 2 * y3 - 2 * y2;
+    const F =
+      Math.pow(r2, 2) -
+      Math.pow(r3, 2) -
+      Math.pow(x2, 2) +
+      Math.pow(x3, 2) -
+      Math.pow(y2, 2) +
+      Math.pow(y3, 2);
+
+    const denominator = E * A - B * D;
+
+    if (Math.abs(denominator) < 0.0001) {
+      console.warn('Trilateration: Div durch Null');
+      return null;
+    }
+
+    const x = (C * E - F * B) / denominator;
+    const y = (A * F - D * C) / denominator;
+
+    return { x: x, y: y, z: 0 };
+  }
+
+  trilaterateStations() {
+    const anchors = this.stations.filter((s) => s.type === 'ANCHOR');
+
+    const anchor1Addr = this.standardizeMac(anchors[0].mac_address);
+    const anchor2Addr = this.standardizeMac(anchors[1].mac_address);
+    const anchor3Addr = this.standardizeMac(anchors[2].mac_address);
+
+    this.stationPositions[anchor1Addr] = { x: 0, y: 0, z: 0 };
+    this.stationPositions[anchor2Addr] = { x: 10, y: 0, z: 0 };
+    this.stationPositions[anchor3Addr] = { x: 5, y: 8, z: 0 };
+
+    console.log('Referenz-Anchors gesetzt');
+    const remainingStations = this.stations.filter((s, index) => index >= 3);
+
+    remainingStations.forEach((station) => {
+      const position = this.calcPositionByTrilateration(
+        station,
+        anchors.slice(0, 3)
+      );
+
+      if (position) {
+        this.stationPositions[station.mac_address] = position;
+        console.log(`Station ${station.mac_address} positioniert:`, position);
+      } else {
+        const hash = this.generateDeterministicHash(station.mac_address);
+
+        this.stationPositions[stationAddr] = {
+          x: (hash % 100) / 10 - 5,
+          y: ((hash >> 8) % 100) / 10 - 5,
+          z: 0,
+        };
+        console.warn(`Fallback Position für Station ${station.mac_address}`);
+      }
+    });
+  }
+
+  getDistanceBetweenStations(macA, macB) {
+    const addrA = this.standardizeMac(macA);
+    const addrB = this.standardizeMac(macB);
+
+    if (this.measurements[addrA]) {
+      const measurement = this.measurements[addrA].find(
+        (m) => this.standardizeMac(m.target) === addrB
+      );
+      if (measurement) return measurement.value;
+    }
+
+    if (this.measurements[addrB]) {
+      const measurement = this.measurements[addrB].find(
+        (m) => this.standardizeMac(m.target) === addrA
+      );
+      if (measurement) return measurement.value;
+    }
+
+    return null;
+  }
+
+  renderStation(station) {
+    const stationGroup = new THREE.Group();
+    stationGroup.userDate = {
+      mac_address: station.mac_address,
+      type: station.type,
+      id: station.id,
+    };
+
+    const markerGeometry = new THREE.CylinderGeometry(0.3, 0.3, 1, 8);
+    const markerMaterial = new THREE.MeshLambertMaterial({
+      color: '#ff0000',
+      emissive: '#ff0000',
+      emissiveIntensity: 0.2,
+    });
+    const marker = new THREE.Mesh(markerGeometry, markerMaterial);
+    marker.position.set(0, 0, 0);
+    stationGroup.add(marker);
+
+    this.uwbGroup.add(stationGroup);
+  }
+
+  updateServerStatus(status) {
+    const statusIndicator = document.querySelector('.status-indicator');
+    const statusText = document.getElementById('server-status');
+
+    statusIndicator.className = `status-indicator status-${status}`;
+
+    switch (status) {
+      case 'connected':
+        statusText.textContent = 'Verbunden';
+        break;
+      case 'disconnected':
+        statusText.textContent = 'Getrennt';
+        break;
+      case 'connecting':
+        statusText.textContent = 'Verbinden...';
+        break;
+      case 'error':
+        statusText.textContent = 'Fehler';
+        break;
+      default:
+        statusText.textContent = 'Unbekannt';
+    }
+  }
+
+  disconnectFromSSE() {
+    if (this.eventSource) {
+      this.eventSource.close();
+      this.eventSource = null;
+      this.isConnected = false;
+      console.log('Disconnected from SSE');
+    }
+  }
+
+  onWindowResize() {
+    this.camera.aspect = window.innerWidth / window.innerHeight;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(window.innerWidth, window.innerHeight);
+  }
+
+  debugSpatialDistribution() {
+    console.log('=== SPATIAL DISTRIBUTION DEBUG ===');
+    console.log(
+      `Distribution Level: ${this.spatialDistribution} (${
+        this.spatialDistribution * 100
+      }%)`
+    );
+    console.log(`Bounds:`, this.distributionBounds);
+
+    if (Object.keys(this.stationPositions).length > 1) {
+      const positions = Object.values(this.stationPositions);
+      const distances = [];
+
+      for (let i = 0; i < positions.length; i++) {
+        for (let j = i + 1; j < positions.length; j++) {
+          const dist = Math.sqrt(
+            Math.pow(positions[i].x - positions[j].x, 2) +
+              Math.pow(positions[i].y - positions[j].y, 2)
+          );
+          distances.push(dist);
+        }
+      }
+
+      const avgDistance =
+        distances.reduce((sum, d) => sum + d, 0) / distances.length;
+      const maxDistance = Math.max(...distances);
+      const minDistance = Math.min(...distances);
+
+      console.log(`Durchschnittliche Distanz: ${avgDistance.toFixed(2)}m`);
+      console.log(
+        `Min/Max Distanz: ${minDistance.toFixed(2)}m / ${maxDistance.toFixed(
+          2
+        )}m`
+      );
+      console.log(
+        `Verteilungsvariation: ${(
+          ((maxDistance - minDistance) / avgDistance) *
+          100
+        ).toFixed(1)}%`
+      );
+    }
+
+    console.log('===================================');
+  }
+}
+
+window.addEventListener('load', () => {
+  const canvas = new Canvas();
+});

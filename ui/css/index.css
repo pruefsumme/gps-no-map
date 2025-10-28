@@ -1,0 +1,105 @@
+:root {
+  --container-bg-color: rgba(255, 0, 0, 0.8);
+  --container-text-color: #fff;
+  --background-color: #000;
+
+  --container-padding: 1rem;
+  --container-border-radius: 0.5rem;
+  --container-z-index: 100;
+
+  --transition-duration: 0.3s;
+  --transition-ease: ease;
+
+  --font-family: Arial, sans-serif;
+  font-size: 16px;
+}
+
+body {
+  margin: 0;
+  padding: 0;
+  background-color: var(--background-color);
+  font-family: var(--font-family);
+  overflow: hidden;
+}
+
+#canvas {
+  position: relative;
+  width: 100vw;
+  height: 100vh;
+}
+
+.container {
+  position: absolute;
+  background: var(--container-bg-color);
+  color: var(--container-text-color);
+  padding: var(--container-padding);
+  border-radius: var(--container-border-radius);
+  z-index: var(--container-z-index);
+  transition: opacity var(--transition-duration) var(--transition-ease);
+  transform: var(--transition-duration) var(--transition-ease);
+}
+
+.container h4 {
+  min-width: 25rem;
+}
+
+#animation-status {
+  background-color: unset;
+  /* background-color: hsla(0, 0%, 100%, 0.5); */
+  font-size: 0.8rem;
+  bottom: 1rem;
+  right: 1rem;
+  position: absolute;
+}
+
+#status {
+  background-color: unset;
+  display: flex;
+  flex-direction: row;
+  gap: 0.8rem;
+  top: 1rem;
+  right: 2rem;
+  user-select: none;
+  position: absolute;
+}
+
+#status > *:not(:last-child) {
+  border-right: 1px solid var(--container-text-color);
+  padding-right: 0.8rem;
+}
+
+#status p {
+  margin: 0;
+}
+
+#status > * > strong {
+  padding-right: 0.3rem;
+}
+
+#status #server-status {
+  min-width: 3rem;
+}
+
+.status-indicator {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  margin-right: 0.1rem;
+}
+
+.status-connected {
+  background-color: #00ff00;
+}
+
+.status-disconnected {
+  background-color: #ff0000;
+}
+
+.status-connecting {
+  background-color: #ffff00;
+}
+
+.status-unknown {
+  background-color: #888888;
+}
