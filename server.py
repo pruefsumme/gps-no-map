@@ -71,7 +71,12 @@ class MQTTSSEBridge:
             "gpsno/v2/test/lidar/3d", 
             "gpsno/v2/test/lidar/status",
             "gpsno/v2/test/uwb/measurements/+",
-            "gpsno/v2/test/uwb/stations/+"
+            "gpsno/v2/test/uwb/stations/+",
+            "gpsno/v2/stations/+/telemetry/scan",
+            "gpsno/v2/stations/+/telemetry/pose",
+            "gpsno/v2/stations/+/telemetry/map",
+            "gpsno/v2/stations/+/telemetry/map_image",
+            "gpsno/v2/stations/+/telemetry/status"
         ]
         
         self.setup_mqtt()
@@ -136,13 +141,13 @@ class MQTTSSEBridge:
             
             self.broadcast_to_clients(topic, payload)
             
-            if topic == "gpsno/v2/test/lidar/2d":
+            if topic == "gpsno/v2/test/lidar/2d" or topic.endswith("/telemetry/scan"):
                 self.stats["scan_2d_count"] += 1
                 self.stats["last_2d_scan"] = datetime.now().isoformat()
             elif topic == "gpsno/v2/test/lidar/3d":
                 self.stats["pointcloud_count"] += 1
                 self.stats["last_pointcloud"] = datetime.now().isoformat()
-            elif topic == "gpsno/v2/test/lidar/status":
+            elif topic == "gpsno/v2/test/lidar/status" or topic.endswith("/telemetry/status"):
                 self.stats["status_updates"] += 1
             elif topic.startswith("gpsno/v2/test/uwb/measurements"):
                 try:
