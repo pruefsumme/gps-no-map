@@ -7,15 +7,42 @@ import queue
 import logging
 from datetime import datetime
 from flask_cors import CORS
+import os
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
+
+def load_env(path=".env"):
+    if not os.path.exists(path):
+        return
+    with open(path, "r", encoding="utf-8") as handle:
+        for raw_line in handle:
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            key = key.strip()
+            value = value.strip().strip('"').strip("'")
+            if key and key not in os.environ:
+                os.environ[key] = value
+
+def read_int_env(name, default):
+    try:
+        return int(os.getenv(name, "") or default)
+    except ValueError:
+        return default
+
+def read_bool_env(name, default):
+    value = os.getenv(name)
+    if value is None:
+        return default
+    return value.strip().lower() in {"1", "true", "yes", "y", "on"}
 
 app = Flask(__name__)
 CORS(app)
 
 class MQTTSSEBridge:
-    def __init__(self, mqtt_broker="localhost", mqtt_port=1883, mqtt_username=None, mqtt_password=None):
+    def __init__(self, mqtt_broker="", mqtt_port=1883, mqtt_username=None, mqtt_password=None):
         self.mqtt_broker = mqtt_broker
         self.mqtt_port = mqtt_port
         self.mqtt_username = mqtt_username
@@ -414,14 +441,16 @@ def api_config():
 if __name__ == '__main__':
     import argparse
     
-    BROKER_HOST = ""
-    BROKER_PORT = 1883
-    BROKER_USER = ""
-    BROKER_PASSWORD = ""
+    load_env()
+
+    BROKER_HOST = os.getenv("MQTT_BROKER_HOST", "")
+    BROKER_PORT = read_int_env("MQTT_BROKER_PORT", 1883)
+    BROKER_USER = os.getenv("MQTT_BROKER_USERNAME", "")
+    BROKER_PASSWORD = os.getenv("MQTT_BROKER_PASSWORD", "")
     
     parser = argparse.ArgumentParser(description='MQTT - SSE Bridge')
-    parser.add_argument('--web-port', type=int, default=5000, help='Web Server Port')
-    parser.add_argument('--debug', action='store_true', help='Debug Modus')
+    parser.add_argument('--web-port', type=int, default=read_int_env("WEB_PORT", 5000), help='Web Server Port')
+    parser.add_argument('--debug', action='store_true', default=read_bool_env("DEBUG", False), help='Debug Modus')
     
     args = parser.parse_args()
     
