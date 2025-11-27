@@ -5,9 +5,36 @@ import threading
 from datetime import datetime
 import paho.mqtt.client as mqtt
 import logging
+import os
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
+
+def load_env(path=".env"):
+    if not os.path.exists(path):
+        return
+    with open(path, "r", encoding="utf-8") as handle:
+        for raw_line in handle:
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            key = key.strip()
+            value = value.strip().strip('"').strip("'")
+            if key and key not in os.environ:
+                os.environ[key] = value
+
+def read_int_env(name, default):
+    try:
+        return int(os.getenv(name, "") or default)
+    except ValueError:
+        return default
+
+def read_float_env(name, default):
+    try:
+        return float(os.getenv(name, "") or default)
+    except ValueError:
+        return default
 
 class LidarMqttClient:
     def __init__(self, broker_host="localhost", broker_port=1883, client_id="lidar_simulator", broker_user=None, broker_password=None):
@@ -384,11 +411,16 @@ if __name__ == "__main__":
     import signal
     import sys
     
-    BROKER_HOST = ""
-    BROKER_PORT = 1883
-    BROKER_USER = ""
-    BROKER_PASSWORD = ""
-    CLIENT_ID = "liadar-simulator"
+    load_env()
+
+    BROKER_HOST = os.getenv("MQTT_BROKER_HOST", "")
+    BROKER_PORT = read_int_env("MQTT_BROKER_PORT", 1883)
+    BROKER_USER = os.getenv("MQTT_BROKER_USERNAME", "")
+    BROKER_PASSWORD = os.getenv("MQTT_BROKER_PASSWORD", "")
+    CLIENT_ID = os.getenv("MQTT_CLIENT_ID", "liadar-simulator")
+    SCAN_FREQUENCY = read_float_env("SCAN_FREQUENCY", 10.0)
+    POINTCLOUD_FREQUENCY = read_float_env("POINTCLOUD_FREQUENCY", 1.0)
+    UWB_FREQUENCY = read_float_env("UWB_FREQUENCY", 1.0)
     
     lidar_client = LidarMqttClient(
         broker_host=BROKER_HOST,
@@ -406,9 +438,9 @@ if __name__ == "__main__":
     signal.signal(signal.SIGINT, signal_handler)
     signal.signal(signal.SIGTERM, signal_handler)
     
-    lidar_client.set_scan_frequency(10.0)
-    lidar_client.set_pointcloud_frequency(1.0)
-    lidar_client.set_uwb_frequency(1.0)
+    lidar_client.set_scan_frequency(SCAN_FREQUENCY)
+    lidar_client.set_pointcloud_frequency(POINTCLOUD_FREQUENCY)
+    lidar_client.set_uwb_frequency(UWB_FREQUENCY)
     
     if lidar_client.start():      
         try:
