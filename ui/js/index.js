@@ -495,6 +495,55 @@ class Canvas {
     }
   }
 
+
+  // Build a 3D robot model (yellow body + orange heading indicator) to show position and orientation
+  // 3D-Robotermodell erstellen (gelber Körper + orangener Richtungsanzeiger) zur Darstellung von Position und Ausrichtung
+  createRobotMarker() {
+    const bodyGeometry = new THREE.BoxGeometry(1.0, 0.35, 0.6);
+    const bodyMaterial = new THREE.MeshLambertMaterial({
+      color: 0xffcc00,
+      emissive: 0x332200,
+      emissiveIntensity: 0.35,
+    });
+    const body = new THREE.Mesh(bodyGeometry, bodyMaterial);
+    body.position.set(0, 0.175, 0);
+
+    const headingGeometry = new THREE.BoxGeometry(0.25, 0.2, 0.4);
+    const headingMaterial = new THREE.MeshLambertMaterial({
+      color: 0xff8800,
+      emissive: 0x331100,
+      emissiveIntensity: 0.35,
+    });
+    const heading = new THREE.Mesh(headingGeometry, headingMaterial);
+    heading.position.set(0.65, 0.2, 0);
+
+    this.robotGroup.add(body);
+    this.robotGroup.add(heading);
+  }
+
+  updateRobotPose(pose) {
+    if (!pose || !pose.position || !pose.orientation) {
+      return;
+    }
+
+    this.robotPose = {
+      x: Number(pose.position.x || 0),
+      y: Number(pose.position.y || 0),
+      z: Number(pose.position.z || 0),
+      yaw: Number(pose.yaw || 0),
+    };
+
+    // Transform robot position from physics coordinates to visual scene coordinates
+    // Roboterposition von physikalischen Koordinaten in visuelle Szenenkoordinaten transformieren
+    const scale = this.settings.lidarScale;
+    const worldX = this.robotPose.x * scale;
+    const worldZ = this.robotPose.y * scale;
+    this.robotGroup.position.set(worldX, 0, worldZ);
+    this.robotGroup.rotation.set(0, -(this.robotPose.yaw + this.settings.headingOffset), 0);
+  }
+
+  // Establish real-time connection to receive robot data via Server-Sent Events
+  // Echtzeitverbindung herstellen, um Roboterdaten via Server-Sent Events zu empfangen
   connectToSSE() {
     if (this.isConnected) {
       console.log('Already connected to SSE');
