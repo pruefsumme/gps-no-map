@@ -33,10 +33,59 @@ class Canvas {
       //fadeSpeed: 0.02,
       //historyTime: 5,
       serverUrl: 'http://localhost:5000',
+      
+      // skaliert die LiDAR Daten für bessere Sichtbarkeit, 1 = 1:1, 5 = 5x vergrößert
+      lidarScale: 5,
+      // Offset in radians, um die Ausrichtung des Roboters zu korrigieren (z.B. wenn die LiDAR nicht genau nach vorne zeigt)
+      headingOffset: 0,
+      // Größe der Map-Zellen in Metern (wird mit lidarScale multipliziert), kleinere Werte = höhere Auflösung aber mehr Zellen
+      mapResolution: 0.2,
+      // Zeit in ms, wie oft die Map-Visualisierung aktualisiert wird, kleinere Werte = flüssiger aber höherer CPU-Verbrauch
+      mapUpdateIntervalMs: 300,
+      // Schrittweite für die LiDAR-Beams bei der Map-Erstellung, 1 = alle Beams, 2 = jeder zweite Beam, etc. (größere Werte = schnellere Map aber gröbere Darstellung)
+      mapBeamStep: 2,
+      // Schrittweite für die Punkte entlang der LiDAR-Beams bei der Map-Erstellung, 0.1 = alle 10 Einheiten ein Punkt,
+      mapRayStep: 2,
+      // Höhe der Wände in der Map-Visualisierung in Metern, 0.15 = 15 Einheiten hohe Wände
+      wallHeight: 0.15,
+      // Anzahl der LiDAR-Beam-Hits, die benötigt wird, damit eine Map-Zelle als "besetzt" gilt, kleinere Werte = empfindlichere Map aber mehr Rauschen
+      occupiedThreshold: 3,
+
       uiVisible: true,
       //showUwbAnchors: true,
       //uwbOpacity: 0.3,
     };
+
+
+    // Lade Konfiguration aus globaler Variable, falls vorhanden
+    const runtimeConfig = window.GPSNO_CONFIG || {};
+    if (runtimeConfig.serverUrl) {
+      this.settings.serverUrl = runtimeConfig.serverUrl;
+    }
+    if (Number.isFinite(runtimeConfig.lidarScale)) {
+      this.settings.lidarScale = runtimeConfig.lidarScale;
+    }
+    if (Number.isFinite(runtimeConfig.headingOffset)) {
+      this.settings.headingOffset = runtimeConfig.headingOffset;
+    }
+    if (Number.isFinite(runtimeConfig.mapResolution)) {
+      this.settings.mapResolution = runtimeConfig.mapResolution;
+    }
+    if (Number.isFinite(runtimeConfig.mapUpdateIntervalMs)) {
+      this.settings.mapUpdateIntervalMs = runtimeConfig.mapUpdateIntervalMs;
+    }
+    if (Number.isFinite(runtimeConfig.mapBeamStep)) {
+      this.settings.mapBeamStep = runtimeConfig.mapBeamStep;
+    }
+    if (Number.isFinite(runtimeConfig.mapRayStep)) {
+      this.settings.mapRayStep = runtimeConfig.mapRayStep;
+    }
+    if (Number.isFinite(runtimeConfig.wallHeight)) {
+      this.settings.wallHeight = runtimeConfig.wallHeight;
+    }
+    if (Number.isFinite(runtimeConfig.occupiedThreshold)) {
+      this.settings.occupiedThreshold = runtimeConfig.occupiedThreshold;
+    }
 
     this.stats = {
       //scan2dCount: 0,
@@ -50,6 +99,30 @@ class Canvas {
     };
 
     this.uwbGroup = new THREE.Group();
+    this.lidarGroup = new THREE.Group();
+    this.robotGroup = new THREE.Group();
+    this.mapGroup = new THREE.Group();
+    this.lidarPoints = null;
+    this.lidarHistoryPositions = [];
+    this.maxLidarHistoryPoints = 50000;
+    this.lidarMaterial = new THREE.PointsMaterial({
+      color: 0x00aaff,
+      size: this.settings.pointSize,
+      sizeAttenuation: true,
+    });
+    this.robotPose = {
+      x: 0,
+      y: 0,
+      z: 0,
+      yaw: 0,
+    };
+    this.mapCells = new Map();
+    this.mapFreeInstances = null;
+    this.mapOccupiedInstances = null;
+    this.maxMapInstances = 200000;
+    this._mapDummy = new THREE.Object3D();
+    this.lastMapUpdate = 0;
+    this.mapDirty = false;
     this.measurements = {};
     this.stations = [];
     this.stationPositions = {};
