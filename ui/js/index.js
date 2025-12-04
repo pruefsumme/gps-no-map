@@ -496,6 +496,95 @@ class Canvas {
   }
 
 
+
+  // Safely parse incoming message data; sanitise non-finite values (Infinity, NaN) to avoid JSON errors
+  // Eingehende Nachrichtendaten sicher parsen; nicht-endliche Werte (Infinity, NaN) bereinigen, um JSON-Fehler zu vermeiden
+  parseMessageData(data) {
+    if (typeof data !== 'string') {
+      return data;
+    }
+
+    const trimmed = data.trim();
+    if (!trimmed) {
+      return null;
+    }
+
+    const firstChar = trimmed[0];
+    if (firstChar === '{' || firstChar === '[') {
+      const sanitized = trimmed
+        .replace(/\b-Infinity\b/gi, 'null')
+        .replace(/\bInfinity\b/gi, 'null')
+        .replace(/\bNaN\b/gi, 'null')
+        .replace(/\b-?inf\b/gi, 'null');
+      return JSON.parse(sanitized);
+    }
+
+    return trimmed;
+  }
+
+  // Visualise Lidar points in 3D and trigger grid map updates via raycasting
+  // Lidar-Punkte in 3D visualisieren und Rasterkarten-Updates via Raycasting auslösen
+  renderLidarScan(scan) {
+    if (!scan || !Array.isArray(scan.ranges)) {
+      return;
+    }
+
+    const angleMin = Number(scan.angle_min || 0);
+    const angleIncrement = Number(scan.angle_increment || 0);
+    const rangeMin = Number.isFinite(scan.range_min) ? scan.range_min : 0;
+    const rangeMax = Number.isFinite(scan.range_max) ? scan.range_max : Infinity;
+
+    const scale = this.settings.lidarScale;
+    const baseX = (this.robotPose.x || 0) * scale;
+    const baseZ = (this.robotPose.y || 0) * scale;
+    const yaw = Number(this.robotPose.yaw || 0) + this.settings.headingOffset;
+    const cosYaw = Math.cos(yaw);
+    const sinYaw = Math.sin(yaw);
+
+    const positions = [];
+    const beamStep = Math.max(1, Math.floor(this.settings.mapBeamStep));
+    for (let i = 0; i < scan.ranges.length; i++) {
+      if (i % beamStep !== 0) {
+        continue;
+      }
+      const range = scan.ranges[i];
+      if (!Number.isFinite(range) || range <= rangeMin || range >= rangeMax) {
+        continue;
+      }
+      const angle = angleMin + i * angleIncrement + this.settings.headingOffset;
+      const localX = range * Math.cos(angle) * scale;
+      const localZ = range * Math.sin(angle) * scale;
+      const worldX = baseX + localX * cosYaw - localZ * sinYaw;
+      const worldZ = baseZ + localX * sinYaw + localZ * cosYaw;
+      positions.push(worldX, 0, worldZ);
+
+      this.updateMapFromRay(baseX, baseZ, worldX, worldZ);
+    }
+
+    if (!positions.length) {
+      return;
+    }
+
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute(
+      'position',
+      new THREE.Float32BufferAttribute(positions, 3)
+    );
+    geometry.computeBoundingSphere();
+
+    if (this.lidarPoints) {
+      this.lidarGroup.remove(this.lidarPoints);
+      if (this.lidarPoints.geometry) {
+        this.lidarPoints.geometry.dispose();
+      }
+    }
+
+    this.lidarPoints = new THREE.Points(geometry, this.lidarMaterial);
+    this.lidarGroup.add(this.lidarPoints);
+
+    this.updateMapVisuals();
+  }
+
   // Build a 3D robot model (yellow body + orange heading indicator) to show position and orientation
   // 3D-Robotermodell erstellen (gelber Körper + orangener Richtungsanzeiger) zur Darstellung von Position und Ausrichtung
   createRobotMarker() {
