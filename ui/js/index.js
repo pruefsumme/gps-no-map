@@ -631,6 +631,196 @@ class Canvas {
     this.robotGroup.rotation.set(0, -(this.robotPose.yaw + this.settings.headingOffset), 0);
   }
 
+
+  // Prepare two InstancedMesh layers: flat grey tiles for free cells and dark boxes for occupied walls
+  // Zwei InstancedMesh-Ebenen vorbereiten: flache graue Kacheln für freie Zellen und dunkle Boxen für belegte Wände
+  setupMapLayer() {
+    const res = this.settings.mapResolution * this.settings.lidarScale;
+    const wallH = this.settings.wallHeight;
+
+    // Free cells: thin flat grey tiles on the ground
+    const freeGeo = new THREE.PlaneGeometry(res * 0.92, res * 0.92);
+    const freeMat = new THREE.MeshBasicMaterial({
+      color: 0x444444,
+      transparent: true,
+      opacity: 0.6,
+      side: THREE.DoubleSide,
+    });
+    this.mapFreeInstances = new THREE.InstancedMesh(
+      freeGeo,
+      freeMat,
+      this.maxMapInstances
+    );
+    this.mapFreeInstances.count = 0;
+    this.mapFreeInstances.frustumCulled = false;
+
+    // Occupied cells: thin dark wall lines
+    const occGeo = new THREE.BoxGeometry(res * 0.85, wallH, res * 0.85);
+    const occMat = new THREE.MeshLambertMaterial({
+      color: 0x111111,
+    });
+    this.mapOccupiedInstances = new THREE.InstancedMesh(
+      occGeo,
+      occMat,
+      this.maxMapInstances
+    );
+    this.mapOccupiedInstances.count = 0;
+    this.mapOccupiedInstances.frustumCulled = false;
+
+    this.mapGroup.add(this.mapFreeInstances);
+    this.mapGroup.add(this.mapOccupiedInstances);
+  }
+
+  // Calculate free/occupied cells between robot and obstacle using Bresenham's line algorithm
+  // Berechne freie/belegte Zellen zwischen Roboter und Hindernis mittels Bresenham-Linien-Algorithmus
+  updateMapFromRay(startX, startZ, endX, endZ) {
+    const resolution = this.settings.mapResolution * this.settings.lidarScale;
+    if (!Number.isFinite(resolution) || resolution <= 0) {
+      return;
+    }
+
+    const dx = endX - startX;
+    const dz = endZ - startZ;
+    const distance = Math.sqrt(dx * dx + dz * dz);
+    if (distance <= 0) {
+      return;
+    }
+
+    // Determine step count based on map resolution; calculate increments per step
+    // Schrittanzahl basierend auf Kartenauflösung bestimmen; Inkremente pro Schritt berechnen
+    const steps = Math.floor(distance / resolution);
+    const stepSize = Math.max(1, Math.floor(this.settings.mapRayStep));
+    const stepX = dx / steps;
+    const stepZ = dz / steps;
+
+    // Iterate along the ray slightly before the endpoint to mark area as free
+    // Entlang des Strahls bis kurz vor den Endpunkt iterieren, um Bereich als frei zu markieren
+    for (let i = 0; i < steps; i += stepSize) {
+      const x = startX + stepX * i;
+      const z = startZ + stepZ * i;
+      this.markMapCell(x, z, false);
+    }
+
+    this.markMapCell(endX, endZ, true);
+  }
+
+  // Update hit/miss counters for a single grid cell; occupied cells accumulate hits, free cells decay them
+  // Treffer/Fehlschuss-Zähler einer einzelnen Rasterzelle aktualisieren; belegte Zellen sammeln Treffer, freie Zellen bauen sie ab
+  markMapCell(x, z, occupied) {
+    const resolution = this.settings.mapResolution * this.settings.lidarScale;
+    
+    // Convert continuous world coordinates to discrete grid indices
+    // Kontinuierliche Weltkoordinaten in diskrete Rasterindizes umwandeln
+    const cx = Math.floor(x / resolution);
+    const cz = Math.floor(z / resolution);
+    const key = `${cx},${cz}`;
+
+    if (!this.mapCells.has(key)) {
+      this.mapCells.set(key, { hits: 0, misses: 0 });
+    }
+
+    const cell = this.mapCells.get(key);
+
+    if (occupied) {
+      cell.hits++;
+      this.mapDirty = true;
+    } else {
+      // Real walls get re-hit every scan so they survive
+      // transient obstacles (foot, person) stop being hit and decay to 0
+
+      // Echte Wände werden bei jedem Scan erneut getroffen, sodass sie überleben
+      // vorübergehende Hindernisse (Fuß, Person) werden nicht mehr getroffen und verfallen zu 0
+      
+      if (cell.hits > 0) {
+        cell.hits--;
+        this.mapDirty = true;
+      }
+      cell.misses++;
+      if (cell.misses === 1) {
+        this.mapDirty = true;
+      }
+    }
+  }
+
+  // Rebuild the InstancedMesh matrices from mapCells data; throttled by mapUpdateIntervalMs for performance
+  // InstancedMesh-Matrizen aus den mapCells-Daten neu aufbauen; durch mapUpdateIntervalMs gedrosselt für Performance
+  updateMapVisuals() {
+    const now = Date.now();
+    if (!this.mapDirty) {
+      return;
+    }
+    if (now - this.lastMapUpdate < this.settings.mapUpdateIntervalMs) {
+      return;
+    }
+
+    const resolution = this.settings.mapResolution * this.settings.lidarScale;
+    const wallH = this.settings.wallHeight;
+    const threshold = this.settings.occupiedThreshold;
+    const dummy = this._mapDummy;
+
+    let freeIdx = 0;
+    let occIdx = 0;
+
+    // Plane geometry for free cells needs rotation to lie flat
+    const freeRotMatrix = new THREE.Matrix4().makeRotationX(-Math.PI / 2);
+
+    for (const [key, cell] of this.mapCells) {
+      const [cx, cz] = key.split(',').map(Number);
+      const wx = (cx + 0.5) * resolution;
+      const wz = (cz + 0.5) * resolution;
+
+      if (cell.hits >= threshold) {
+        if (occIdx < this.maxMapInstances) {
+          dummy.position.set(wx, wallH / 2, wz);
+          dummy.updateMatrix();
+          this.mapOccupiedInstances.setMatrixAt(occIdx, dummy.matrix);
+          occIdx++;
+        }
+      } else if (cell.misses > 0) {
+        if (freeIdx < this.maxMapInstances) {
+          dummy.position.set(wx, 0.005, wz);
+          dummy.rotation.set(-Math.PI / 2, 0, 0);
+          dummy.updateMatrix();
+          this.mapFreeInstances.setMatrixAt(freeIdx, dummy.matrix);
+          dummy.rotation.set(0, 0, 0);
+          freeIdx++;
+        }
+      }
+    }
+
+    this.mapFreeInstances.count = freeIdx;
+    this.mapFreeInstances.instanceMatrix.needsUpdate = true;
+
+    this.mapOccupiedInstances.count = occIdx;
+    this.mapOccupiedInstances.instanceMatrix.needsUpdate = true;
+
+    this.lastMapUpdate = now;
+    this.mapDirty = false;
+  }
+
+  // Remove all map cells from memory, reset InstancedMesh counts, and delete persisted data from IndexedDB
+  // Alle Kartenzellen aus dem Speicher entfernen, InstancedMesh-Zähler zurücksetzen und gespeicherte Daten aus IndexedDB löschen
+  clearMap() {
+    this.mapCells.clear();
+    if (this.mapFreeInstances) {
+      this.mapFreeInstances.count = 0;
+      this.mapFreeInstances.instanceMatrix.needsUpdate = true;
+    }
+    if (this.mapOccupiedInstances) {
+      this.mapOccupiedInstances.count = 0;
+      this.mapOccupiedInstances.instanceMatrix.needsUpdate = true;
+    }
+    this.mapDirty = false;
+    // clear from indexedDB aswell
+    if (this._db) {
+      try {
+        const tx = this._db.transaction('state', 'readwrite');
+        tx.objectStore('state').delete('mapCells');
+      } catch (e) {}
+    }
+    console.log('Map cleared');
+  }
+
   // Establish real-time connection to receive robot data via Server-Sent Events
   // Echtzeitverbindung herstellen, um Roboterdaten via Server-Sent Events zu empfangen
   connectToSSE() {
