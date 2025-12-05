@@ -142,7 +142,133 @@ class Canvas {
 
     this.init();
     this.setupEventListeners();
+    this._initMapDB();
   }
+
+  // IndexedDB for storing the Map data locally
+  // IndexedDB wird verwendet, um die Kartendaten lokal im Browser zu speichern, damit sie auch nach einem Neuladen der Seite erhalten bleiben.
+
+  _initMapDB() {
+    const req = indexedDB.open('gpsno_map', 1);
+    req.onupgradeneeded = (e) => {
+      const db = e.target.result;
+      if (!db.objectStoreNames.contains('state')) {
+        db.createObjectStore('state');
+      }
+    };
+    req.onsuccess = (e) => {
+      this._db = e.target.result;
+      this._loadMap();
+    };
+    req.onerror = (e) => console.warn('IndexedDB failed to start =(', e);
+
+    // save every 30 s
+    window.addEventListener('beforeunload', () => this._saveMap());
+    this._saveInterval = setInterval(() => {
+      if (this.mapCells.size > 0) this._saveMap(); 
+    },
+     30000);
+  }
+
+  // This method is responsible for saving the Map data to IndexedDB whenever there are updates or when the user leaves the page
+  // 
+  _saveMap() {
+    if (!this._db || this.mapCells.size === 0) return;
+    try {
+      const tx = this._db.transaction('state', 'readwrite');
+      const store = tx.objectStore('state');
+      const data = [];
+      for (const [key, cell] of this.mapCells) {
+        data.push([key, cell.hits, cell.misses]);
+      }
+      store.put(data, 'mapCells');
+      tx.oncomplete = () => console.log(`Map saved (${data.length} cells)`);
+    } catch (err) {
+      console.warn('Map save failed', err);
+    }
+  }
+
+  // This Method is responsible for loading the Map data from the IndexedDB when application starts/refreshes
+  // Diese Methode ist verantwortlich für das Laden der Kartendaten aus der IndexedDB, 
+  // wenn die Anwendung gestartet oder aktualisiert wird. Dadurch bleibt die Karte auch nach einem Refresh der Seite erhalten
+  _loadMap() {
+    if (!this._db) return;
+    const tx = this._db.transaction('state', 'readonly');
+    const store = tx.objectStore('state');
+    const req = store.get('mapCells');
+    req.onsuccess = (e) => {
+      const data = e.target.result;
+      if (!Array.isArray(data) || data.length === 0) return;
+      this.mapCells.clear();
+      for (const entry of data) {
+        this.mapCells.set(entry[0], { hits: entry[1], misses: entry[2] });
+      }
+      this.mapDirty = true;
+      this.lastMapUpdate = 0; 
+      this.updateMapVisuals();
+      console.log(`Map loaded with (${this.mapCells.size} cells)`);
+      const el = document.getElementById('map-cells');
+      if (el) el.textContent = this.mapCells.size;
+    };
+  }
+
+  // This Method is responsible for exporting the generated Map in a image file
+  // Diese Methode ist verantwortlich für den Export der generierten Karte in eine Bilddatei
+  exportMapImage() {
+    if (this.mapCells.size === 0) { alert('No map data to export.'); return; }
+
+    const resolution = this.settings.mapResolution * this.settings.lidarScale;
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+
+    for (const key of this.mapCells.keys()) {
+      const [cx, cz] = key.split(',').map(Number);
+      const wx = (cx + 0.5) * resolution;
+      const wz = (cz + 0.5) * resolution;
+      if (wx < minX) minX = wx;
+      if (wx > maxX) maxX = wx;
+      if (wz < minZ) minZ = wz;
+      if (wz > maxZ) maxZ = wz;
+    }
+
+    const pad = Math.max(2, (maxX - minX) * 0.08);
+    minX -= pad; maxX += pad; minZ -= pad; maxZ += pad;
+
+    const w = maxX - minX;
+    const d = maxZ - minZ;
+    const cx = (minX + maxX) / 2;
+    const cz = (minZ + maxZ) / 2;
+    const aspect = w / d;
+
+    // Orthographic top-down camera
+    const cam = new THREE.OrthographicCamera(
+      -w / 2, w / 2, d / 2, -d / 2, 0.1, 500
+    );
+    cam.position.set(cx, 200, cz);
+    cam.lookAt(cx, 0, cz);
+    cam.updateProjectionMatrix();
+
+    // Render at high resolution
+    const saved = new THREE.Vector2();
+    this.renderer.getSize(saved);
+    const maxPx = 4096;
+    const outW = aspect >= 1 ? maxPx : Math.round(maxPx * aspect);
+    const outH = aspect >= 1 ? Math.round(maxPx / aspect) : maxPx;
+    this.renderer.setSize(outW, outH);
+    this.renderer.render(this.scene, cam);
+
+    // Download
+    const url = this.renderer.domElement.toDataURL('image/png');
+    const a = document.createElement('a');
+    a.download = `map-${new Date().toISOString().slice(0,19).replace(/[:T]/g, '-')}.png`;
+    a.href = url;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+
+    // Restore
+    this.renderer.setSize(saved.x, saved.y);
+  }
+
 
   init() {
     const canvasContainer = document.getElementById('canvas');
