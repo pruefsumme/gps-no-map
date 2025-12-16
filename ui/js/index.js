@@ -579,11 +579,35 @@ class Canvas {
     }
 
     try {
-      let parsedData;
-      if (typeof message.data === 'string') {
-        parsedData = JSON.parse(message.data);
-      } else {
-        parsedData = message.data;
+      const parsedData = this.parseMessageData(message.data);
+
+      if (message.topic.endsWith('/telemetry/pose')) {
+        const posePayload = this.extractTelemetryPayload(parsedData, 'POSE');
+        if (posePayload) {
+          this.updateRobotPose(posePayload);
+        } else if (parsedData && parsedData.position && parsedData.orientation) {
+          this.updateRobotPose(parsedData);
+        }
+        return;
+      }
+
+      if (message.topic.endsWith('/telemetry/scan')) {
+        const lidarPayload = this.extractTelemetryPayload(parsedData, 'LIDAR');
+        if (lidarPayload) {
+          this.renderLidarScan(lidarPayload);
+        }
+        return;
+      }
+
+      if (message.topic.endsWith('/telemetry/map_image')) {
+        const snapPayload = this.extractTelemetryPayload(parsedData, 'MAP_SNAPSHOT');
+        if (snapPayload && snapPayload.data) {
+          const img = document.getElementById('minimap-img');
+          if (img) {
+            img.src = `data:${snapPayload.mime || 'image/png'};base64,${snapPayload.data}`;
+          }
+        }
+        return;
       }
 
       if (message.topic.startsWith('gpsno/v2/test/uwb')) {
@@ -598,8 +622,7 @@ class Canvas {
       } else {
         switch (message.topic) {
           case 'gpsno/v2/test/lidar/2d':
-            console.log('Processing 2D scan:', Object.keys(parsedData));
-            //this.add2DScan(parsedData);
+            this.renderLidarScan(parsedData);
             break;
           case 'gpsno/v2/test/lidar/3d':
             console.log('Processing 3D point cloud:', Object.keys(parsedData));
@@ -609,7 +632,9 @@ class Canvas {
             console.log('LiDAR Status:', parsedData);
             break;
           case 'heartbeat':
-            this.stats.heartbeatCount++;
+            if (this.stats.heartbeatCount !== undefined) {
+              this.stats.heartbeatCount++;
+            }
             //document.getElementById('heartbeatCount').textContent = this.stats.heartbeatCount;
             break;
           default:
@@ -709,6 +734,17 @@ class Canvas {
     this.lidarGroup.add(this.lidarPoints);
 
     this.updateMapVisuals();
+  }
+
+
+  // Extract a specific payload entry (e.g. POSE, LIDAR) from the telemetry envelope array
+  // Einen bestimmten Payload-Eintrag (z.B. POSE, LIDAR) aus dem Telemetrie-Envelope-Array extrahieren
+  extractTelemetryPayload(message, payloadType) {
+    if (!message || !Array.isArray(message.payload)) {
+      return null;
+    }
+    const match = message.payload.find((entry) => entry.type === payloadType);
+    return match ? match.value : null;
   }
 
   // Build a 3D robot model (yellow body + orange heading indicator) to show position and orientation
