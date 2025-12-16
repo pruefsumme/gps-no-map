@@ -11,6 +11,10 @@
   </head>
   <body>
     <div id="canvas"></div>
+    <div id="minimap">
+      <span id="minimap-label">SLAM Map</spaimg-containern>
+      <img id="minimap-img" alt="" />
+    </div>
     <div class="container" id="status">
       <p>
         <strong>FPS</strong>
@@ -20,6 +24,12 @@
         <strong>LAT</strong>
         <span id="latency">--</span>
       </p>
+      <p>
+        <strong>MAP</strong>
+        <span id="map-cells">0</span>
+      </p>
+      <button id="export-map-btn" title="Export top-down PNG">Export</button>
+      <button id="clear-map-btn" title="Clear saved map">Clear</button>
       <p>
         <strong>STAT</strong>
         <span class="status-indicator status-unknown"></span>
