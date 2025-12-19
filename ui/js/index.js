@@ -296,6 +296,18 @@ class Canvas {
     this.setupGrid();
 
     this.scene.add(this.uwbGroup);
+    this.scene.add(this.lidarGroup);
+    this.scene.add(this.robotGroup);
+    this.scene.add(this.mapGroup);
+
+    this.createRobotMarker();
+    this.setupMapLayer();
+    const exportBtn = document.getElementById('export-map-btn');
+    if (exportBtn) exportBtn.addEventListener('click', () => this.exportMapImage());
+    const clearBtn = document.getElementById('clear-map-btn');
+    if (clearBtn) clearBtn.addEventListener('click', () => {
+      if (confirm('Do you want to clear the map? this is irreversible')) this.clearMap();
+    });
 
     this.animate();
   }
