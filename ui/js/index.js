@@ -552,6 +552,11 @@ class Canvas {
         this.stats.frameCount = 0;
         this.stats.lastFpsTime = now;
         document.getElementById('fps').textContent = this.stats.fps;
+
+        const mapEl = document.getElementById('map-cells');
+        if (mapEl) {
+          mapEl.textContent = this.mapCells ? this.mapCells.size : 0;
+        }
       }
     }
 
