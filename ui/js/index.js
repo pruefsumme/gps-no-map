@@ -51,11 +51,11 @@ class Canvas {
       // Anzahl der LiDAR-Beam-Hits, die benötigt wird, damit eine Map-Zelle als "besetzt" gilt, kleinere Werte = empfindlichere Map aber mehr Rauschen
       occupiedThreshold: 3,
 
+      
       uiVisible: true,
       //showUwbAnchors: true,
       //uwbOpacity: 0.3,
     };
-
 
     // Lade Konfiguration aus globaler Variable, falls vorhanden
     const runtimeConfig = window.GPSNO_CONFIG || {};
@@ -268,7 +268,6 @@ class Canvas {
     // Restore
     this.renderer.setSize(saved.x, saved.y);
   }
-
 
   init() {
     const canvasContainer = document.getElementById('canvas');
@@ -584,6 +583,8 @@ class Canvas {
     console.log(`Kamera-Geschwindigkeit: ${this.cameraSpeed}`);
   }
 
+  // Handle incoming data streams from the server and route telemetry/Lidar to update functions
+  // Eingehende Datenströme vom Server verarbeiten und Telemetrie/Lidar an Update-Funktionen weiterleiten
   handleSSEMessage(message) {
     const now = Date.now();
     this.stats.latency = now - message.timestamp * 1000;
@@ -663,8 +664,6 @@ class Canvas {
     }
   }
 
-
-
   // Safely parse incoming message data; sanitise non-finite values (Infinity, NaN) to avoid JSON errors
   // Eingehende Nachrichtendaten sicher parsen; nicht-endliche Werte (Infinity, NaN) bereinigen, um JSON-Fehler zu vermeiden
   parseMessageData(data) {
@@ -688,6 +687,101 @@ class Canvas {
     }
 
     return trimmed;
+  }
+
+  // Extract a specific payload entry (e.g. POSE, LIDAR) from the telemetry envelope array
+  // Einen bestimmten Payload-Eintrag (z.B. POSE, LIDAR) aus dem Telemetrie-Envelope-Array extrahieren
+  extractTelemetryPayload(message, payloadType) {
+    if (!message || !Array.isArray(message.payload)) {
+      return null;
+    }
+    const match = message.payload.find((entry) => entry.type === payloadType);
+    return match ? match.value : null;
+  }
+
+  // Build a 3D robot model (yellow body + orange heading indicator) to show position and orientation
+  // 3D-Robotermodell erstellen (gelber Körper + orangener Richtungsanzeiger) zur Darstellung von Position und Ausrichtung
+  createRobotMarker() {
+    const bodyGeometry = new THREE.BoxGeometry(1.0, 0.35, 0.6);
+    const bodyMaterial = new THREE.MeshLambertMaterial({
+      color: 0xffcc00,
+      emissive: 0x332200,
+      emissiveIntensity: 0.35,
+    });
+    const body = new THREE.Mesh(bodyGeometry, bodyMaterial);
+    body.position.set(0, 0.175, 0);
+
+    const headingGeometry = new THREE.BoxGeometry(0.25, 0.2, 0.4);
+    const headingMaterial = new THREE.MeshLambertMaterial({
+      color: 0xff8800,
+      emissive: 0x331100,
+      emissiveIntensity: 0.35,
+    });
+    const heading = new THREE.Mesh(headingGeometry, headingMaterial);
+    heading.position.set(0.65, 0.2, 0);
+
+    this.robotGroup.add(body);
+    this.robotGroup.add(heading);
+  }
+
+  // Prepare two InstancedMesh layers: flat grey tiles for free cells and dark boxes for occupied walls
+  // Zwei InstancedMesh-Ebenen vorbereiten: flache graue Kacheln für freie Zellen und dunkle Boxen für belegte Wände
+  setupMapLayer() {
+    const res = this.settings.mapResolution * this.settings.lidarScale;
+    const wallH = this.settings.wallHeight;
+
+    // Free cells: thin flat grey tiles on the ground
+    const freeGeo = new THREE.PlaneGeometry(res * 0.92, res * 0.92);
+    const freeMat = new THREE.MeshBasicMaterial({
+      color: 0x444444,
+      transparent: true,
+      opacity: 0.6,
+      side: THREE.DoubleSide,
+    });
+    this.mapFreeInstances = new THREE.InstancedMesh(
+      freeGeo,
+      freeMat,
+      this.maxMapInstances
+    );
+    this.mapFreeInstances.count = 0;
+    this.mapFreeInstances.frustumCulled = false;
+
+    // Occupied cells: thin dark wall lines
+    const occGeo = new THREE.BoxGeometry(res * 0.85, wallH, res * 0.85);
+    const occMat = new THREE.MeshLambertMaterial({
+      color: 0x111111,
+    });
+    this.mapOccupiedInstances = new THREE.InstancedMesh(
+      occGeo,
+      occMat,
+      this.maxMapInstances
+    );
+    this.mapOccupiedInstances.count = 0;
+    this.mapOccupiedInstances.frustumCulled = false;
+
+    this.mapGroup.add(this.mapFreeInstances);
+    this.mapGroup.add(this.mapOccupiedInstances);
+  }
+
+  updateRobotPose(pose) {
+    if (!pose || !pose.position || !pose.orientation) {
+      return;
+    }
+
+    this.robotPose = {
+      x: Number(pose.position.x || 0),
+      y: Number(pose.position.y || 0),
+      z: Number(pose.position.z || 0),
+      yaw: Number(pose.yaw || 0),
+    };
+
+    // Transform robot position from physics coordinates to visual scene coordinates
+    // Roboterposition von physikalischen Koordinaten in visuelle Szenenkoordinaten transformieren
+    const scale = this.settings.lidarScale;
+    const worldX = this.robotPose.x * scale;
+    const worldZ = this.robotPose.y * scale;
+    this.robotGroup.position.set(worldX, 0, worldZ);
+    this.robotGroup.rotation.set(0, -(this.robotPose.yaw + this.settings.headingOffset), 0);
   }
 
   // Visualise Lidar points in 3D and trigger grid map updates via raycasting
@@ -751,103 +845,6 @@ class Canvas {
     this.lidarGroup.add(this.lidarPoints);
 
     this.updateMapVisuals();
-  }
-
-
-  // Extract a specific payload entry (e.g. POSE, LIDAR) from the telemetry envelope array
-  // Einen bestimmten Payload-Eintrag (z.B. POSE, LIDAR) aus dem Telemetrie-Envelope-Array extrahieren
-  extractTelemetryPayload(message, payloadType) {
-    if (!message || !Array.isArray(message.payload)) {
-      return null;
-    }
-    const match = message.payload.find((entry) => entry.type === payloadType);
-    return match ? match.value : null;
-  }
-
-  // Build a 3D robot model (yellow body + orange heading indicator) to show position and orientation
-  // 3D-Robotermodell erstellen (gelber Körper + orangener Richtungsanzeiger) zur Darstellung von Position und Ausrichtung
-  createRobotMarker() {
-    const bodyGeometry = new THREE.BoxGeometry(1.0, 0.35, 0.6);
-    const bodyMaterial = new THREE.MeshLambertMaterial({
-      color: 0xffcc00,
-      emissive: 0x332200,
-      emissiveIntensity: 0.35,
-    });
-    const body = new THREE.Mesh(bodyGeometry, bodyMaterial);
-    body.position.set(0, 0.175, 0);
-
-    const headingGeometry = new THREE.BoxGeometry(0.25, 0.2, 0.4);
-    const headingMaterial = new THREE.MeshLambertMaterial({
-      color: 0xff8800,
-      emissive: 0x331100,
-      emissiveIntensity: 0.35,
-    });
-    const heading = new THREE.Mesh(headingGeometry, headingMaterial);
-    heading.position.set(0.65, 0.2, 0);
-
-    this.robotGroup.add(body);
-    this.robotGroup.add(heading);
-  }
-
-  updateRobotPose(pose) {
-    if (!pose || !pose.position || !pose.orientation) {
-      return;
-    }
-
-    this.robotPose = {
-      x: Number(pose.position.x || 0),
-      y: Number(pose.position.y || 0),
-      z: Number(pose.position.z || 0),
-      yaw: Number(pose.yaw || 0),
-    };
-
-    // Transform robot position from physics coordinates to visual scene coordinates
-    // Roboterposition von physikalischen Koordinaten in visuelle Szenenkoordinaten transformieren
-    const scale = this.settings.lidarScale;
-    const worldX = this.robotPose.x * scale;
-    const worldZ = this.robotPose.y * scale;
-    this.robotGroup.position.set(worldX, 0, worldZ);
-    this.robotGroup.rotation.set(0, -(this.robotPose.yaw + this.settings.headingOffset), 0);
-  }
-
-
-  // Prepare two InstancedMesh layers: flat grey tiles for free cells and dark boxes for occupied walls
-  // Zwei InstancedMesh-Ebenen vorbereiten: flache graue Kacheln für freie Zellen und dunkle Boxen für belegte Wände
-  setupMapLayer() {
-    const res = this.settings.mapResolution * this.settings.lidarScale;
-    const wallH = this.settings.wallHeight;
-
-    // Free cells: thin flat grey tiles on the ground
-    const freeGeo = new THREE.PlaneGeometry(res * 0.92, res * 0.92);
-    const freeMat = new THREE.MeshBasicMaterial({
-      color: 0x444444,
-      transparent: true,
-      opacity: 0.6,
-      side: THREE.DoubleSide,
-    });
-    this.mapFreeInstances = new THREE.InstancedMesh(
-      freeGeo,
-      freeMat,
-      this.maxMapInstances
-    );
-    this.mapFreeInstances.count = 0;
-    this.mapFreeInstances.frustumCulled = false;
-
-    // Occupied cells: thin dark wall lines
-    const occGeo = new THREE.BoxGeometry(res * 0.85, wallH, res * 0.85);
-    const occMat = new THREE.MeshLambertMaterial({
-      color: 0x111111,
-    });
-    this.mapOccupiedInstances = new THREE.InstancedMesh(
-      occGeo,
-      occMat,
-      this.maxMapInstances
-    );
-    this.mapOccupiedInstances.count = 0;
-    this.mapOccupiedInstances.frustumCulled = false;
-
-    this.mapGroup.add(this.mapFreeInstances);
-    this.mapGroup.add(this.mapOccupiedInstances);
   }
 
   // Calculate free/occupied cells between robot and obstacle using Bresenham's line algorithm
