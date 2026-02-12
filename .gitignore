@@ -60,3 +60,4 @@ cython_debug/
 .env.development
 shared/
 .docker
+.env
