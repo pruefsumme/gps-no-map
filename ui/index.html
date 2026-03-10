@@ -12,7 +12,7 @@
   <body>
     <div id="canvas"></div>
     <div id="minimap">
-      <span id="minimap-label">SLAM Map</spaimg-containern>
+      <span id="minimap-label">SLAM Map</span>
       <img id="minimap-img" alt="" />
     </div>
     <div class="container" id="status">
@@ -35,6 +35,62 @@
         <span class="status-indicator status-unknown"></span>
         <span id="server-status"> -- </span>
       </p>
+    </div>
+    <div class="container" id="robots-panel">
+      <p>
+        <strong>ROBOTS</strong>
+        <span id="robot-count">0</span>
+      </p>
+      <div id="robot-list"></div>
+    </div>
+    <div class="container is-hidden" id="robot-detail-panel">
+      <div id="robot-detail-header">
+        <p><strong>SELECTED</strong> <span id="selected-robot-id">--</span></p>
+        <button id="robot-detail-close" type="button" title="Toggle sidebar">Hide</button>
+      </div>
+      <p><strong>STATUS</strong> <span id="selected-robot-status">--</span></p>
+      <p><strong>POSE</strong> <span id="selected-robot-pose">--</span></p>
+      <p><strong>TASK</strong> <span id="selected-robot-task">--</span></p>
+      <p><strong>CAPS</strong> <span id="selected-robot-caps">--</span></p>
+      <div id="teleop-panel">
+        <p><strong>TELEOP</strong></p>
+        <div id="teleop-inputs">
+          <label for="teleop-linear">Max Linear</label>
+          <input id="teleop-linear" type="number" step="0.01" value="0.20" />
+          <label for="teleop-angular">Max Angular</label>
+          <input id="teleop-angular" type="number" step="0.01" value="0.60" />
+        </div>
+        <div id="teleop-joystick-wrap">
+          <div id="teleop-joystick">
+            <div id="teleop-knob"></div>
+          </div>
+          <div id="teleop-values">
+            <span id="teleop-linear-value">lin 0.00</span>
+            <span id="teleop-angular-value">ang 0.00</span>
+          </div>
+        </div>
+        <button type="button" class="teleop-btn" id="teleop-stop">Stop</button>
+      </div>
+      <form id="robot-task-form">
+        <label for="task-target">Target</label>
+        <select id="task-target" name="target">
+          <option value="selected" selected>Selected robot</option>
+          <option value="auto">Auto</option>
+          <option value="all">All robots</option>
+        </select>
+
+        <label for="task-action">Action</label>
+        <input id="task-action" name="action" value="map_sector" required />
+
+        <label for="task-required-capability">Required capability</label>
+        <input id="task-required-capability" name="required_capability" placeholder="lidar / arm" />
+
+        <label for="task-data-json">Data (JSON object)</label>
+        <textarea id="task-data-json" name="data" rows="4">{"sector":"north"}</textarea>
+
+        <button type="submit" id="task-submit-btn">Send Task</button>
+      </form>
+      <p id="task-submit-status">--</p>
     </div>
   </body>
 </html>

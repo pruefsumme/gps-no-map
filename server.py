@@ -42,11 +42,27 @@ app = Flask(__name__)
 CORS(app)
 
 class MQTTSSEBridge:
-    def __init__(self, mqtt_broker="", mqtt_port=1883, mqtt_username=None, mqtt_password=None):
+    def __init__(
+        self,
+        mqtt_broker="",
+        mqtt_port=1883,
+        mqtt_username=None,
+        mqtt_password=None,
+        task_request_topic="swarm/task_requests",
+        legacy_command_topic_template="gpsno/v2/stations/{target}/command",
+        legacy_command_fallback_topics=None,
+    ):
         self.mqtt_broker = mqtt_broker
         self.mqtt_port = mqtt_port
         self.mqtt_username = mqtt_username
         self.mqtt_password = mqtt_password
+        self.task_request_topic = task_request_topic
+        self.legacy_command_topic_template = legacy_command_topic_template
+        self.legacy_command_fallback_topics = [
+            topic.strip()
+            for topic in (legacy_command_fallback_topics or [])
+            if str(topic).strip()
+        ]
         
         self.mqtt_client = None
         self.mqtt_connected = False
@@ -72,6 +88,11 @@ class MQTTSSEBridge:
             "gpsno/v2/test/lidar/status",
             "gpsno/v2/test/uwb/measurements/+",
             "gpsno/v2/test/uwb/stations/+",
+            "swarm/robots_state",
+            "swarm/robots_lidar",
+            "swarm/robots/+/state",
+            "swarm/robots/+/lidar",
+            "swarm/robots/+/task_events",
             "gpsno/v2/stations/+/telemetry/scan",
             "gpsno/v2/stations/+/telemetry/pose",
             "gpsno/v2/stations/+/telemetry/map",
@@ -141,7 +162,7 @@ class MQTTSSEBridge:
             
             self.broadcast_to_clients(topic, payload)
             
-            if topic == "gpsno/v2/test/lidar/2d" or topic.endswith("/telemetry/scan"):
+            if topic == "gpsno/v2/test/lidar/2d" or topic.endswith("/telemetry/scan") or topic == "swarm/robots_lidar":
                 self.stats["scan_2d_count"] += 1
                 self.stats["last_2d_scan"] = datetime.now().isoformat()
             elif topic == "gpsno/v2/test/lidar/3d":
@@ -212,11 +233,76 @@ class MQTTSSEBridge:
     def get_client_queue(self, client_id):
         return self.clients.get(client_id)
 
+    def publish_task_request(self, payload):
+        if not self.mqtt_client or not self.mqtt_connected:
+            return False, "MQTT not connected"
+
+        target = str(payload.get("target", "")).strip().lower()
+        if target and target not in {"auto", "all", "*"}:
+            topic = f"swarm/robots/{target}/task_requests"
+        else:
+            topic = self.task_request_topic
+
+        encoded = json.dumps(payload, ensure_ascii=True)
+        result = self.mqtt_client.publish(topic, encoded, qos=1, retain=False)
+        if result.rc != mqtt.MQTT_ERR_SUCCESS:
+            return False, f"MQTT publish failed with rc={result.rc} topic={topic}"
+
+        return True, f"Task request published to {topic}"
+
+    def publish_legacy_command(self, target, command_type, data):
+        if not self.mqtt_client or not self.mqtt_connected:
+            return False, "MQTT not connected"
+
+        target = str(target or "").strip()
+        topics = []
+        if target and target.lower() not in {"auto", "all", "*"}:
+            topics.append(self.legacy_command_topic_template.replace("{target}", target))
+        topics.extend(self.legacy_command_fallback_topics)
+        topics = list(dict.fromkeys([t for t in topics if t]))
+        if not topics:
+            return False, "No legacy command topics configured"
+
+        payload = {
+            "type": str(command_type).strip(),
+            "data": data if isinstance(data, dict) else {},
+        }
+
+        encoded = json.dumps(payload, ensure_ascii=True)
+        success_any = False
+        errors = []
+        for topic in topics:
+            result = self.mqtt_client.publish(topic, encoded, qos=1, retain=False)
+            if result.rc == mqtt.MQTT_ERR_SUCCESS:
+                success_any = True
+            else:
+                errors.append(f"{topic}:rc={result.rc}")
+
+        if success_any:
+            return True, f"Legacy command published to {', '.join(topics)}"
+        return False, f"Legacy MQTT publish failed ({'; '.join(errors)})"
+
 bridge = None
 
-def create_bridge(mqtt_broker="localhost", mqtt_port=1883, mqtt_username=None, mqtt_password=None):
+def create_bridge(
+    mqtt_broker="localhost",
+    mqtt_port=1883,
+    mqtt_username=None,
+    mqtt_password=None,
+    task_request_topic="swarm/task_requests",
+    legacy_command_topic_template="gpsno/v2/stations/{target}/command",
+    legacy_command_fallback_topics=None,
+):
     global bridge
-    bridge = MQTTSSEBridge(mqtt_broker, mqtt_port, mqtt_username, mqtt_password)
+    bridge = MQTTSSEBridge(
+        mqtt_broker,
+        mqtt_port,
+        mqtt_username,
+        mqtt_password,
+        task_request_topic,
+        legacy_command_topic_template,
+        legacy_command_fallback_topics,
+    )
     return bridge.connect_mqtt()
 
 @app.route('/')
@@ -425,6 +511,15 @@ def api_config():
             "mqtt_broker": bridge.mqtt_broker if bridge else "localhost",
             "mqtt_port": bridge.mqtt_port if bridge else 1883,
             "mqtt_connected": bridge.mqtt_connected if bridge else False,
+            "task_request_topic": bridge.task_request_topic if bridge else "swarm/task_requests",
+            "legacy_command_topic_template": (
+                bridge.legacy_command_topic_template
+                if bridge
+                else "gpsno/v2/stations/{target}/command"
+            ),
+            "legacy_command_fallback_topics": (
+                bridge.legacy_command_fallback_topics if bridge else ["gpsno/v2/stations/mecabot/command"]
+            ),
             "topics": bridge.topics if bridge else []
         })
     
@@ -438,10 +533,69 @@ def api_config():
             mqtt_broker=data.get('mqtt_broker', 'localhost'),
             mqtt_port=data.get('mqtt_port', 1883),
             mqtt_username=data.get('mqtt_username'),
-            mqtt_password=data.get('mqtt_password')
+            mqtt_password=data.get('mqtt_password'),
+            task_request_topic=data.get('task_request_topic', 'swarm/task_requests'),
+            legacy_command_topic_template=data.get(
+                'legacy_command_topic_template',
+                'gpsno/v2/stations/{target}/command',
+            ),
+            legacy_command_fallback_topics=data.get(
+                'legacy_command_fallback_topics',
+                ['gpsno/v2/stations/mecabot/command'],
+            ),
         )
         
         return jsonify({"success": success, "message": "Konfiguration aktualisiert"})
+
+@app.route('/api/tasks', methods=['POST'])
+def api_tasks():
+    if not bridge:
+        return jsonify({"success": False, "message": "Bridge nicht initialisiert"}), 500
+
+    payload = request.get_json(silent=True) or {}
+    action = str(payload.get('action', '')).strip()
+    if not action:
+        return jsonify({"success": False, "message": "Feld 'action' fehlt"}), 400
+
+    target = str(payload.get('target', 'auto')).strip() or 'auto'
+    required_capability = str(payload.get('required_capability', '')).strip()
+    data = payload.get('data', {})
+    if not isinstance(data, dict):
+        return jsonify({"success": False, "message": "Feld 'data' muss ein Objekt sein"}), 400
+
+    request_payload = {
+        "action": action,
+        "target": target,
+        "required_capability": required_capability,
+        "data": data,
+    }
+
+    swarm_success, swarm_message = bridge.publish_task_request(request_payload)
+
+    legacy_attempted = False
+    legacy_success = False
+    legacy_message = ""
+    if action.strip().lower() in {"velocity_command", "set_velocity", "emergency_stop", "stop"}:
+        legacy_attempted = True
+        legacy_success, legacy_message = bridge.publish_legacy_command(
+            target=target,
+            command_type="velocity_command" if action.strip().lower() in {"velocity_command", "set_velocity"} else "emergency_stop",
+            data=data,
+        )
+
+    success = swarm_success or legacy_success
+    status_code = 200 if success else 503
+    return jsonify({
+        "success": success,
+        "message": "Task forwarded" if success else "Task forwarding failed",
+        "request": request_payload,
+        "swarm": {"success": swarm_success, "message": swarm_message},
+        "legacy": {
+            "attempted": legacy_attempted,
+            "success": legacy_success,
+            "message": legacy_message,
+        },
+    }), status_code
 
 if __name__ == '__main__':
     import argparse
@@ -452,6 +606,19 @@ if __name__ == '__main__':
     BROKER_PORT = read_int_env("MQTT_BROKER_PORT", 1883)
     BROKER_USER = os.getenv("MQTT_BROKER_USERNAME", "")
     BROKER_PASSWORD = os.getenv("MQTT_BROKER_PASSWORD", "")
+    TASK_REQUEST_TOPIC = os.getenv("SWARM_TASK_REQUEST_TOPIC", "swarm/task_requests")
+    LEGACY_COMMAND_TOPIC_TEMPLATE = os.getenv(
+        "LEGACY_COMMAND_TOPIC_TEMPLATE",
+        "gpsno/v2/stations/{target}/command",
+    )
+    LEGACY_COMMAND_FALLBACK_TOPICS = [
+        entry.strip()
+        for entry in os.getenv(
+            "LEGACY_COMMAND_FALLBACK_TOPICS",
+            "gpsno/v2/stations/mecabot/command",
+        ).split(",")
+        if entry.strip()
+    ]
     
     parser = argparse.ArgumentParser(description='MQTT - SSE Bridge')
     parser.add_argument('--web-port', type=int, default=read_int_env("WEB_PORT", 5000), help='Web Server Port')
@@ -459,7 +626,15 @@ if __name__ == '__main__':
     
     args = parser.parse_args()
     
-    if create_bridge(BROKER_HOST, BROKER_PORT, BROKER_USER, BROKER_PASSWORD):
+    if create_bridge(
+        BROKER_HOST,
+        BROKER_PORT,
+        BROKER_USER,
+        BROKER_PASSWORD,
+        TASK_REQUEST_TOPIC,
+        LEGACY_COMMAND_TOPIC_TEMPLATE,
+        LEGACY_COMMAND_FALLBACK_TOPICS,
+    ):
         logger.info("MQTT Bridge erfolgreich gestartet")
     else:
         logger.error("MQTT Verbindung fehlgeschlagen")

@@ -101,6 +101,7 @@ class Canvas {
     this.uwbGroup = new THREE.Group();
     this.lidarGroup = new THREE.Group();
     this.robotGroup = new THREE.Group();
+    this.multiRobotGroup = new THREE.Group();
     this.mapGroup = new THREE.Group();
     this.lidarPoints = null;
     this.lidarHistoryPositions = [];
@@ -116,6 +117,15 @@ class Canvas {
       z: 0,
       yaw: 0,
     };
+    this.robotStates = new Map();
+    this.robotMarkers = new Map();
+    this.activeRobotId = null;
+    this.selectedRobotId = null;
+    this.isRobotSidebarOpen = false;
+    this.teleopTimer = null;
+    this.joystickLinear = 0;
+    this.joystickAngular = 0;
+    this.joystickActivePointerId = null;
     this.mapCells = new Map();
     this.mapFreeInstances = null;
     this.mapOccupiedInstances = null;
@@ -297,6 +307,7 @@ class Canvas {
     this.scene.add(this.uwbGroup);
     this.scene.add(this.lidarGroup);
     this.scene.add(this.robotGroup);
+    this.scene.add(this.multiRobotGroup);
     this.scene.add(this.mapGroup);
 
     this.createRobotMarker();
@@ -316,6 +327,8 @@ class Canvas {
     let mouseButton = 0;
     let lastMouseX = 0;
     let lastMouseY = 0;
+    let downMouseX = 0;
+    let downMouseY = 0;
     let cameraDistance = 35;
     let cameraAngleX = 0.5;
     let cameraAngleY = 0.5;
@@ -340,9 +353,18 @@ class Canvas {
       mouseButton = e.button;
       lastMouseX = e.clientX;
       lastMouseY = e.clientY;
+      downMouseX = e.clientX;
+      downMouseY = e.clientY;
     });
 
-    canvas.addEventListener('mouseup', () => {
+    canvas.addEventListener('mouseup', (e) => {
+      const moved = Math.hypot(e.clientX - downMouseX, e.clientY - downMouseY);
+      if (mouseButton === 0 && moved < 5) {
+        const robotId = this.pickRobotAtScreenPosition(e.clientX, e.clientY);
+        if (robotId) {
+          this.setActiveRobot(robotId, true);
+        }
+      }
       isMouseDown = false;
     });
 
@@ -534,6 +556,34 @@ class Canvas {
   }
 
   setupEventListeners() {
+    const listEl = document.getElementById('robot-list');
+    if (listEl) {
+      listEl.addEventListener('click', (event) => {
+        const row = event.target.closest('.robot-row');
+        if (!row || !row.dataset.robotId) {
+          return;
+        }
+        this.setActiveRobot(row.dataset.robotId, true);
+      });
+    }
+
+    const sidebarClose = document.getElementById('robot-detail-close');
+    if (sidebarClose) {
+      sidebarClose.addEventListener('click', () => {
+        this.setRobotSidebarVisible(false);
+      });
+    }
+
+    this.setupTeleopControls();
+
+    const taskForm = document.getElementById('robot-task-form');
+    if (taskForm) {
+      taskForm.addEventListener('submit', (event) => {
+        event.preventDefault();
+        this.submitTaskFromUI();
+      });
+    }
+
     setTimeout(() => this.connectToSSE(), 1000);
   }
 
@@ -598,21 +648,70 @@ class Canvas {
 
     try {
       const parsedData = this.parseMessageData(message.data);
+      const robotId = this.extractRobotIdFromTopic(message.topic, parsedData);
 
       if (message.topic.endsWith('/telemetry/pose')) {
         const posePayload = this.extractTelemetryPayload(parsedData, 'POSE');
         if (posePayload) {
-          this.updateRobotPose(posePayload);
+          this.updateRobotPose(posePayload, robotId);
         } else if (parsedData && parsedData.position && parsedData.orientation) {
-          this.updateRobotPose(parsedData);
+          this.updateRobotPose(parsedData, robotId);
         }
         return;
       }
 
       if (message.topic.endsWith('/telemetry/scan')) {
-        const lidarPayload = this.extractTelemetryPayload(parsedData, 'LIDAR');
+        const lidarPayload =
+          this.extractTelemetryPayload(parsedData, 'LIDAR') ||
+          this.extractTelemetryPayload(parsedData, 'LASER_SCAN') ||
+          (parsedData && Array.isArray(parsedData.ranges) ? parsedData : null);
         if (lidarPayload) {
-          this.renderLidarScan(lidarPayload);
+          this.renderLidarScan(lidarPayload, robotId);
+        }
+        return;
+      }
+
+      if (message.topic.endsWith('/robots_state') || message.topic.includes('/robots/') && message.topic.endsWith('/state')) {
+        if (parsedData && parsedData.type === 'robot_state') {
+          const swarmPose = {
+            position: {
+              x: parsedData.x || parsedData.pose?.x || 0,
+              y: parsedData.y || parsedData.pose?.y || 0,
+              z: 0,
+            },
+            orientation: {
+              x: 0,
+              y: 0,
+              z: 0,
+              w: 1,
+            },
+            yaw: parsedData.yaw || parsedData.pose?.yaw || 0,
+          };
+          const swarmMeta = {
+            status: String(parsedData.status || 'active'),
+            capabilities: Array.isArray(parsedData.capabilities)
+              ? parsedData.capabilities.map((entry) => String(entry))
+              : [],
+            currentTask: String(parsedData.current_task || ''),
+            linearX: Number(parsedData.linear_x || parsedData.velocity?.linear_x || 0),
+            angularZ: Number(parsedData.angular_z || parsedData.velocity?.angular_z || 0),
+          };
+          this.updateRobotPose(swarmPose, robotId, swarmMeta);
+        }
+        return;
+      }
+
+      if (message.topic.endsWith('/robots_lidar') || message.topic.includes('/robots/') && message.topic.endsWith('/lidar')) {
+        if (
+          parsedData &&
+          (
+            (parsedData.type === 'robot_lidar' && parsedData.scan) ||
+            (parsedData.type === 'robot_lidar' && Array.isArray(parsedData.ranges))
+          )
+        ) {
+          const lidarRobotId = String(parsedData.source || robotId || 'robot-default');
+          const scanPayload = parsedData.scan || parsedData;
+          this.renderLidarScan(scanPayload, lidarRobotId);
         }
         return;
       }
@@ -699,6 +798,21 @@ class Canvas {
     return match ? match.value : null;
   }
 
+  extractRobotIdFromTopic(topic, payload) {
+    if (typeof topic === 'string') {
+      const stationMatch = topic.match(/\/stations\/([^/]+)\/telemetry\//);
+      if (stationMatch && stationMatch[1]) {
+        return stationMatch[1];
+      }
+    }
+
+    if (payload && typeof payload.source === 'string' && payload.source.trim()) {
+      return payload.source.trim();
+    }
+
+    return 'robot-default';
+  }
+
   // Build a 3D robot model (yellow body + orange heading indicator) to show position and orientation
   // 3D-Robotermodell erstellen (gelber Körper + orangener Richtungsanzeiger) zur Darstellung von Position und Ausrichtung
   createRobotMarker() {
@@ -722,6 +836,392 @@ class Canvas {
 
     this.robotGroup.add(body);
     this.robotGroup.add(heading);
+  }
+
+  createRobotInstanceMarker(robotId) {
+    const group = new THREE.Group();
+    group.userData.robotId = robotId;
+    const color = this.colorForRobot(robotId);
+
+    const bodyGeometry = new THREE.BoxGeometry(0.7, 0.22, 0.45);
+    const bodyMaterial = new THREE.MeshLambertMaterial({
+      color,
+      emissive: color,
+      emissiveIntensity: 0.2,
+    });
+    const body = new THREE.Mesh(bodyGeometry, bodyMaterial);
+    body.position.set(0, 0.11, 0);
+
+    const headingGeometry = new THREE.BoxGeometry(0.2, 0.16, 0.28);
+    const headingMaterial = new THREE.MeshLambertMaterial({
+      color: 0xffffff,
+      emissive: 0x333333,
+      emissiveIntensity: 0.3,
+    });
+    const heading = new THREE.Mesh(headingGeometry, headingMaterial);
+    heading.position.set(0.38, 0.13, 0);
+
+    group.add(body);
+    group.add(heading);
+    this.multiRobotGroup.add(group);
+    this.robotMarkers.set(robotId, group);
+    return group;
+  }
+
+  colorForRobot(robotId) {
+    let hash = 0;
+    for (let i = 0; i < robotId.length; i++) {
+      hash = (hash * 31 + robotId.charCodeAt(i)) >>> 0;
+    }
+    const palette = [0x4fd1ff, 0x7dff8f, 0xffd34f, 0xff7f7f, 0xbf8cff, 0x7ff0d1];
+    return palette[hash % palette.length];
+  }
+
+  setActiveRobot(robotId, selectRobot = false) {
+    const state = this.robotStates.get(robotId);
+    if (!state) {
+      return;
+    }
+    const shouldToggleClose = selectRobot && this.selectedRobotId === robotId && this.isRobotSidebarOpen;
+    this.activeRobotId = robotId;
+    if (selectRobot || !this.selectedRobotId) {
+      this.selectedRobotId = robotId;
+    }
+    if (selectRobot) {
+      this.setRobotSidebarVisible(!shouldToggleClose);
+    }
+    this.robotPose = {
+      x: state.x,
+      y: state.y,
+      z: state.z,
+      yaw: state.yaw,
+    };
+
+    const scale = this.settings.lidarScale;
+    const worldX = this.robotPose.x * scale;
+    const worldZ = this.robotPose.y * scale;
+    this.robotGroup.position.set(worldX, 0, worldZ);
+    this.robotGroup.rotation.set(0, -(this.robotPose.yaw + this.settings.headingOffset), 0);
+    this.updateRobotListUI();
+    this.updateSelectedRobotPanel();
+  }
+
+  setRobotSidebarVisible(isVisible) {
+    this.isRobotSidebarOpen = Boolean(isVisible);
+    if (!this.isRobotSidebarOpen) {
+      this.stopTeleopHold();
+      this.resetJoystick();
+    }
+    const panel = document.getElementById('robot-detail-panel');
+    if (!panel) {
+      return;
+    }
+    panel.classList.toggle('is-hidden', !this.isRobotSidebarOpen);
+  }
+
+  updateRobotListUI() {
+    const countEl = document.getElementById('robot-count');
+    if (countEl) {
+      countEl.textContent = String(this.robotStates.size);
+    }
+
+    const listEl = document.getElementById('robot-list');
+    if (!listEl) {
+      return;
+    }
+
+    const rows = [];
+    const robotIds = Array.from(this.robotStates.keys()).sort();
+    for (const robotId of robotIds) {
+      const state = this.robotStates.get(robotId);
+      if (!state) {
+        continue;
+      }
+      const isSelected = this.selectedRobotId === robotId;
+      rows.push(
+        `<button class="robot-row ${isSelected ? 'is-selected' : ''}" data-robot-id="${this.escapeHtml(robotId)}"><span class="robot-id">${this.escapeHtml(robotId)}</span><span class="robot-pos">${state.x.toFixed(2)}, ${state.y.toFixed(2)}</span></button>`
+      );
+    }
+    listEl.innerHTML = rows.join('');
+
+    this.updateSelectedRobotPanel();
+  }
+
+  updateSelectedRobotPanel() {
+    const state = this.selectedRobotId ? this.robotStates.get(this.selectedRobotId) : null;
+    const idEl = document.getElementById('selected-robot-id');
+    const statusEl = document.getElementById('selected-robot-status');
+    const poseEl = document.getElementById('selected-robot-pose');
+    const taskEl = document.getElementById('selected-robot-task');
+    const capsEl = document.getElementById('selected-robot-caps');
+
+    if (!state) {
+      if (idEl) idEl.textContent = '--';
+      if (statusEl) statusEl.textContent = '--';
+      if (poseEl) poseEl.textContent = '--';
+      if (taskEl) taskEl.textContent = '--';
+      if (capsEl) capsEl.textContent = '--';
+      return;
+    }
+
+    if (idEl) idEl.textContent = this.selectedRobotId;
+    if (statusEl) statusEl.textContent = state.status || 'active';
+    if (poseEl) {
+      poseEl.textContent = `${state.x.toFixed(2)}, ${state.y.toFixed(2)}, yaw=${state.yaw.toFixed(2)}`;
+    }
+    if (taskEl) taskEl.textContent = state.currentTask || 'idle';
+    if (capsEl) {
+      capsEl.textContent = Array.isArray(state.capabilities) && state.capabilities.length > 0
+        ? state.capabilities.join(', ')
+        : '-';
+    }
+  }
+
+  pickRobotAtScreenPosition(clientX, clientY) {
+    if (!this.renderer || !this.camera || !this.multiRobotGroup) {
+      return null;
+    }
+
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    const x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    const y = -((clientY - rect.top) / rect.height) * 2 + 1;
+
+    this.raycaster.setFromCamera({ x, y }, this.camera);
+    const hits = this.raycaster.intersectObjects(this.multiRobotGroup.children, true);
+    if (!hits.length) {
+      return null;
+    }
+
+    let node = hits[0].object;
+    while (node && !node.userData?.robotId && node.parent) {
+      node = node.parent;
+    }
+    return node && node.userData?.robotId ? String(node.userData.robotId) : null;
+  }
+
+  async submitTaskFromUI() {
+    const actionEl = document.getElementById('task-action');
+    const targetEl = document.getElementById('task-target');
+    const capabilityEl = document.getElementById('task-required-capability');
+    const dataEl = document.getElementById('task-data-json');
+    const statusEl = document.getElementById('task-submit-status');
+
+    if (!actionEl || !targetEl || !capabilityEl || !dataEl) {
+      return;
+    }
+
+    const action = String(actionEl.value || '').trim();
+    if (!action) {
+      if (statusEl) statusEl.textContent = 'Action is required';
+      return;
+    }
+
+    let target = String(targetEl.value || 'selected');
+    if (target === 'selected') {
+      if (!this.selectedRobotId) {
+        if (statusEl) statusEl.textContent = 'Select a robot first';
+        return;
+      }
+      target = this.selectedRobotId;
+    }
+
+    let data = {};
+    const rawData = String(dataEl.value || '').trim();
+    if (rawData) {
+      try {
+        data = JSON.parse(rawData);
+      } catch (error) {
+        if (statusEl) statusEl.textContent = 'Data must be valid JSON';
+        return;
+      }
+    }
+
+    const body = {
+      action,
+      target,
+      required_capability: String(capabilityEl.value || '').trim(),
+      data,
+    };
+
+    try {
+      const response = await fetch(`${this.settings.serverUrl}/api/tasks`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(body),
+      });
+      const result = await response.json();
+      if (statusEl) {
+        statusEl.textContent = result.message || (result.success ? 'Task sent' : 'Task send failed');
+      }
+    } catch (error) {
+      if (statusEl) statusEl.textContent = `Task send failed: ${error}`;
+    }
+  }
+
+  setupTeleopControls() {
+    const stopBtn = document.getElementById('teleop-stop');
+    const joystick = document.getElementById('teleop-joystick');
+    const knob = document.getElementById('teleop-knob');
+
+    if (stopBtn) {
+      stopBtn.addEventListener('click', () => {
+        this.stopTeleopHold();
+        this.resetJoystick();
+        this.sendVelocityCommand(0, 0);
+      });
+    }
+
+    if (!joystick || !knob) {
+      return;
+    }
+
+    const maxRadius = 44;
+
+    const onPointerMove = (event) => {
+      if (this.joystickActivePointerId !== event.pointerId) {
+        return;
+      }
+      this.updateJoystickFromPointer(event.clientX, event.clientY, joystick, knob, maxRadius);
+    };
+
+    const onPointerUp = (event) => {
+      if (this.joystickActivePointerId !== event.pointerId) {
+        return;
+      }
+      this.joystickActivePointerId = null;
+      joystick.classList.remove('is-active');
+      this.resetJoystick(knob);
+      this.stopTeleopHold();
+      this.sendVelocityCommand(0, 0);
+    };
+
+    joystick.addEventListener('pointerdown', (event) => {
+      event.preventDefault();
+      this.joystickActivePointerId = event.pointerId;
+      joystick.classList.add('is-active');
+      this.updateJoystickFromPointer(event.clientX, event.clientY, joystick, knob, maxRadius);
+      this.startTeleopHold();
+    });
+
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerUp);
+  }
+
+  updateJoystickFromPointer(clientX, clientY, joystick, knob, maxRadius) {
+    const rect = joystick.getBoundingClientRect();
+    const centerX = rect.left + rect.width / 2;
+    const centerY = rect.top + rect.height / 2;
+
+    let dx = clientX - centerX;
+    let dy = clientY - centerY;
+    const distance = Math.hypot(dx, dy);
+    if (distance > maxRadius) {
+      const factor = maxRadius / distance;
+      dx *= factor;
+      dy *= factor;
+    }
+
+    knob.style.left = `${50 + (dx / (rect.width / 2)) * 50}%`;
+    knob.style.top = `${50 + (dy / (rect.height / 2)) * 50}%`;
+
+    const normX = dx / maxRadius;
+    const normY = -dy / maxRadius;
+    this.joystickLinear = normY * Math.abs(this.readTeleopLinear());
+    this.joystickAngular = -normX * Math.abs(this.readTeleopAngular());
+
+    const linEl = document.getElementById('teleop-linear-value');
+    const angEl = document.getElementById('teleop-angular-value');
+    if (linEl) linEl.textContent = `lin ${this.joystickLinear.toFixed(2)}`;
+    if (angEl) angEl.textContent = `ang ${this.joystickAngular.toFixed(2)}`;
+  }
+
+  resetJoystick(knob = null) {
+    this.joystickLinear = 0;
+    this.joystickAngular = 0;
+    const knobEl = knob || document.getElementById('teleop-knob');
+    if (knobEl) {
+      knobEl.style.left = '50%';
+      knobEl.style.top = '50%';
+    }
+    const linEl = document.getElementById('teleop-linear-value');
+    const angEl = document.getElementById('teleop-angular-value');
+    if (linEl) linEl.textContent = 'lin 0.00';
+    if (angEl) angEl.textContent = 'ang 0.00';
+  }
+
+  startTeleopHold() {
+    this.stopTeleopHold();
+    this.sendVelocityCommand(this.joystickLinear, this.joystickAngular);
+    this.teleopTimer = setInterval(() => {
+      this.sendVelocityCommand(this.joystickLinear, this.joystickAngular);
+    }, 150);
+  }
+
+  stopTeleopHold() {
+    if (this.teleopTimer) {
+      clearInterval(this.teleopTimer);
+      this.teleopTimer = null;
+    }
+  }
+
+  readTeleopLinear() {
+    const el = document.getElementById('teleop-linear');
+    return Number(el?.value || 0.2);
+  }
+
+  readTeleopAngular() {
+    const el = document.getElementById('teleop-angular');
+    return Number(el?.value || 0.6);
+  }
+
+  async sendVelocityCommand(linear, angular) {
+    const statusEl = document.getElementById('task-submit-status');
+    if (!this.selectedRobotId) {
+      if (statusEl) statusEl.textContent = 'Select a robot first';
+      return;
+    }
+
+    const body = {
+      action: 'velocity_command',
+      target: this.selectedRobotId,
+      data: {
+        linear: Number(linear),
+        angular: Number(angular),
+      },
+    };
+
+    try {
+      const response = await fetch(`${this.settings.serverUrl}/api/tasks`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(body),
+      });
+      const result = await response.json();
+      if (statusEl) {
+        if (result.success) {
+          const mode = result.legacy?.success ? 'swarm+legacy' : (result.swarm?.success ? 'swarm' : 'legacy');
+          statusEl.textContent = `Velocity sent (${mode})`;
+        } else {
+          statusEl.textContent = result.message || 'Velocity command failed';
+        }
+      }
+    } catch (error) {
+      if (statusEl) statusEl.textContent = `Velocity send failed: ${error}`;
+    }
+  }
+
+  escapeHtml(value) {
+    return String(value)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
   }
 
   // Prepare two InstancedMesh layers: flat grey tiles for free cells and dark boxes for occupied walls
@@ -763,32 +1263,67 @@ class Canvas {
     this.mapGroup.add(this.mapOccupiedInstances);
   }
 
-  updateRobotPose(pose) {
+  updateRobotPose(pose, robotId = 'robot-default', metadata = null) {
     if (!pose || !pose.position || !pose.orientation) {
       return;
     }
 
-    this.robotPose = {
+    const previous = this.robotStates.get(robotId) || {};
+    const state = {
       x: Number(pose.position.x || 0),
       y: Number(pose.position.y || 0),
       z: Number(pose.position.z || 0),
       yaw: Number(pose.yaw || 0),
+      ts: Date.now(),
+      status: metadata ? String(metadata.status || 'active') : String(previous.status || 'active'),
+      capabilities: metadata && Array.isArray(metadata.capabilities)
+        ? metadata.capabilities
+        : (Array.isArray(previous.capabilities) ? previous.capabilities : []),
+      currentTask: metadata ? String(metadata.currentTask || '') : String(previous.currentTask || ''),
+      linearX: metadata ? Number(metadata.linearX || 0) : Number(previous.linearX || 0),
+      angularZ: metadata ? Number(metadata.angularZ || 0) : Number(previous.angularZ || 0),
     };
 
-    // Transform robot position from physics coordinates to visual scene coordinates
-    // Roboterposition von physikalischen Koordinaten in visuelle Szenenkoordinaten transformieren
+    this.robotStates.set(robotId, state);
+
+    let marker = this.robotMarkers.get(robotId);
+    if (!marker) {
+      marker = this.createRobotInstanceMarker(robotId);
+    }
+
     const scale = this.settings.lidarScale;
-    const worldX = this.robotPose.x * scale;
-    const worldZ = this.robotPose.y * scale;
-    this.robotGroup.position.set(worldX, 0, worldZ);
-    this.robotGroup.rotation.set(0, -(this.robotPose.yaw + this.settings.headingOffset), 0);
+    const worldX = state.x * scale;
+    const worldZ = state.y * scale;
+    marker.position.set(worldX, 0, worldZ);
+    marker.rotation.set(0, -(state.yaw + this.settings.headingOffset), 0);
+
+    if (!this.activeRobotId) {
+      this.activeRobotId = robotId;
+      this.selectedRobotId = robotId;
+    }
+    if (this.activeRobotId === robotId) {
+      this.robotPose = {
+        x: state.x,
+        y: state.y,
+        z: state.z,
+        yaw: state.yaw,
+      };
+      this.robotGroup.position.set(worldX, 0, worldZ);
+      this.robotGroup.rotation.set(0, -(this.robotPose.yaw + this.settings.headingOffset), 0);
+    }
+
+    this.updateRobotListUI();
   }
 
   // Visualise Lidar points in 3D and trigger grid map updates via raycasting
   // Lidar-Punkte in 3D visualisieren und Rasterkarten-Updates via Raycasting auslösen
-  renderLidarScan(scan) {
+  renderLidarScan(scan, robotId = null) {
     if (!scan || !Array.isArray(scan.ranges)) {
       return;
+    }
+
+    if (robotId && this.robotStates.has(robotId)) {
+      this.setActiveRobot(robotId);
     }
 
     const angleMin = Number(scan.angle_min || 0);
@@ -797,9 +1332,10 @@ class Canvas {
     const rangeMax = Number.isFinite(scan.range_max) ? scan.range_max : Infinity;
 
     const scale = this.settings.lidarScale;
-    const baseX = (this.robotPose.x || 0) * scale;
-    const baseZ = (this.robotPose.y || 0) * scale;
-    const yaw = Number(this.robotPose.yaw || 0) + this.settings.headingOffset;
+    const pose = (robotId && this.robotStates.get(robotId)) || this.robotPose;
+    const baseX = (pose.x || 0) * scale;
+    const baseZ = (pose.y || 0) * scale;
+    const yaw = Number(pose.yaw || 0) + this.settings.headingOffset;
     const cosYaw = Math.cos(yaw);
     const sinYaw = Math.sin(yaw);
 
